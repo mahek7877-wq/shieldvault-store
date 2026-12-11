@@ -12,13 +12,20 @@ An international e-commerce storefront for genuine antivirus licenses, built wit
 - **12 languages, each with its country flag:** English, हिन्दी, मराठी, العربية (right-to-left), 中文, Español, Français, Deutsch, 日本語, Русский, Português, Bahasa Indonesia.
 - **USD pricing with a currency converter:** an approximate price beside every product in EUR, GBP, INR, AED, CNY, JPY, RUB, BRL or IDR.
 - **Country-aware checkout:** states, provinces or prefectures, postal-code format, phone dialling code and tax rate change with the billing country (US, IN, AE, CN, ES, FR, DE, JP, RU, BR, ID, GB).
+- **Corporate bulk offer:** 15% off for companies and offices, shown beside the delivery card.
+  - The discount applies at checkout when "Company / office order" is ticked and the quantity reaches the minimum (5 licenses by default).
+  - A "Get a bulk quote" form for larger orders.
+  - The discount % and minimum quantity are set in Admin → Rates & Offers.
 - **Payment screen:** UPI and Net Banking for India, card everywhere. All of it is simulated.
 - **Order confirmation:** a downloadable receipt.
-- **Admin Panel** (demo PIN `1234`):
-  - add, edit and delete products, with image URL or upload;
-  - mark products in stock or out of stock;
-  - view orders and export them to CSV;
-  - edit exchange rates and the tax rate for each country.
+- **Admin Panel:** a separate page, like a subdomain (demo PIN `1234`).
+  - It opens at `/admin`, at `#admin`, or on an `admin.` subdomain.
+  - Its sections:
+    - add, edit and delete products, with image URL or upload;
+    - mark products in stock or out of stock;
+    - view orders and export them to CSV;
+    - corporate quote requests;
+    - exchange rates, the tax rate for each country, and the corporate offer.
 - **Responsive:** phone, tablet and desktop.
 - **Storage:** all data is kept in the browser's `localStorage`.
 
@@ -37,6 +44,16 @@ npm run build    # production build in dist/
    - Build command: `npm run build`
    - Output directory: `dist`
 3. Click **Deploy**. Every later push to `main` redeploys automatically.
+
+## Admin page and subdomain
+
+| URL | Opens |
+|---|---|
+| `yourstore.com` | Storefront |
+| `yourstore.com/admin` | Admin dashboard (same domain; works right away) |
+| `admin.yourstore.com` | Admin dashboard (add this domain to the same Vercel project) |
+
+A real `admin.` subdomain is a different origin, so it has its own browser storage. Connect Supabase (see `PRODUCTION:` comments) before you use the subdomain, so that the admin sees the store's orders and quotes. Until then, use `/admin`.
 
 ## Single-file version
 

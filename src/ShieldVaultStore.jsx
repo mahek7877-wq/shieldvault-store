@@ -54,7 +54,7 @@ import {
   Mail, MessageCircle, Zap, Star, Package, Pencil, Trash2, Upload, LayoutDashboard,
   ClipboardList, PlusCircle, LogOut, ArrowLeft, ArrowRight, BadgeCheck, Monitor,
   Clock, Sparkles, KeyRound, Copy, MapPin, User, Phone, AlertCircle, QrCode,
-  Headphones, RefreshCw, Globe, ChevronDown, Coins, Percent,
+  Headphones, RefreshCw, Globe, ChevronDown, Coins, Percent, Users,
 } from "lucide-react";
 
 /* ----------------------------- CONFIG ------------------------------ */
@@ -64,6 +64,9 @@ const LS_ORDERS = "shieldvault_orders_v1";
 const LS_RATES = "shieldvault_fx_v1";
 const LS_TAX = "shieldvault_tax_v1";
 const LS_CUR = "shieldvault_currency_v1";
+const LS_QUOTES = "shieldvault_quotes_v1";
+const LS_CORP = "shieldvault_corp_v1";
+const DEFAULT_CORP = { discount: 15, minQty: 5 }; // corporate bulk offer: % off when a company buys at least minQty licenses
 
 const STATES = ["Andhra Pradesh","Arunachal Pradesh","Assam","Bihar","Chhattisgarh","Goa","Gujarat","Haryana","Himachal Pradesh","Jharkhand","Karnataka","Kerala","Madhya Pradesh","Maharashtra","Manipur","Meghalaya","Mizoram","Nagaland","Odisha","Punjab","Rajasthan","Sikkim","Tamil Nadu","Telangana","Tripura","Uttar Pradesh","Uttarakhand","West Bengal","Andaman & Nicobar","Chandigarh","Dadra & Nagar Haveli and Daman & Diu","Delhi","Jammu & Kashmir","Ladakh","Lakshadweep","Puducherry"];
 const BANKS = ["State Bank of India","HDFC Bank","ICICI Bank","Axis Bank","Kotak Mahindra Bank","Bank of Baroda","Punjab National Bank","Union Bank of India","Bank of Maharashtra","IDFC FIRST Bank"];
@@ -117,7 +120,12 @@ const newOrderId = () => {
 };
 const fmtDate = (iso, locale = "en-IN") => new Date(iso).toLocaleString(locale, { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 const deviceLabel = (n) => (Number(n) === 1 ? "1 PC" : `${n} Devices`);
-const calc = (price, qty, taxRate) => { const subtotal = r2(price * qty); const tax = r2((subtotal * (Number(taxRate) || 0)) / 100); return { subtotal, tax, total: r2(subtotal + tax) }; };
+const calc = (price, qty, taxRate, discRate = 0) => {
+  const subtotal = r2(price * qty);
+  const discount = r2((subtotal * (Number(discRate) || 0)) / 100);
+  const tax = r2(((subtotal - discount) * (Number(taxRate) || 0)) / 100);
+  return { subtotal, discount, tax, total: r2(subtotal - discount + tax) };
+};
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const cx = (...a) => a.filter(Boolean).join(" ");
 
@@ -193,6 +201,7 @@ const DICT = {
     tOrder: "Order placed successfully", tIdCopied: "Order ID copied", tReceipt: "Receipt copied to clipboard",
     adminAccess: "Admin access", enterPin: "Enter your 4-digit admin PIN", wrongPin: "Incorrect PIN, try again", unlock: "Unlock Admin Panel", demoPin: "Demo PIN: 1234",
     badge: "Authorised reseller keys · Worldwide delivery", f3t: "Tax invoice", f3d: "Local VAT / GST is shown at checkout, with a downloadable receipt.", plusTax: "+ tax", tax: "Tax ({r}%)", totalIncl: "Total (incl. tax)", currency: "Currency", convert: "Convert", approxNote: "Approximate amount · sample exchange rates", chargedUsd: "You are charged in USD; the local amount is approximate.", fCountry: "Country", aState: "State", aProvince: "Province", aPrefecture: "Prefecture", aRegion: "Region", aEmirate: "Emirate", aCounty: "County", pZip: "ZIP code", pPostal: "Postal code", pPostcode: "Postcode", pCep: "CEP", optional: "optional", eRequired: "This field is required", ePostal: "Invalid format, e.g. {ex}", eMobile: "Enter a valid mobile number, e.g. {ex}", upiIndia: "UPI and Net Banking are available for addresses in India.",
+    corpTag: "For companies & offices", corpTitle: "Corporate bulk orders", corpOff: "{n}% OFF", corpSub: "On {q}+ licenses for companies, schools and offices", corpB1: "Company tax invoice (GST / VAT)", corpB2: "One order covers all your PCs", corpB3: "Priority setup support", corpQuote: "Get a bulk quote", corpHint: "Or tick “Company order” at checkout", coToggle: "Company / office order", coToggleSub: "{n}% off on {q}+ licenses", fCompany: "Company name", fTaxId: "Company tax ID (GSTIN / VAT)", coDiscount: "Corporate discount ({n}%)", coUnlock: "Add {k} more licenses to get {n}% off", qTitle: "Request a bulk quote", qSub: "Tell us what you need. Our corporate team replies within 24 hours.", qContact: "Contact person", qProduct: "Product", qQty: "Number of licenses", qMsg: "Message (optional)", qSend: "Send request", qThanks: "Request received!", qThanksSub: "We will email a quote to {email} within 24 hours.", qEst: "Estimated total after {n}% off", qMin: "Minimum {q} licenses", rCompany: "Company",
   },
   hi: {
     all: "सभी", onePc: "1 पीसी", multi: "मल्टी-डिवाइस", total: "टोटल सिक्योरिटी", allProducts: "सभी प्रोडक्ट",
@@ -226,6 +235,7 @@ const DICT = {
     tOrder: "ऑर्डर सफलतापूर्वक हो गया", tIdCopied: "ऑर्डर ID कॉपी हुई", tReceipt: "रसीद क्लिपबोर्ड पर कॉपी हुई",
     adminAccess: "एडमिन एक्सेस", enterPin: "अपना 4 अंकों का एडमिन PIN डालें", wrongPin: "गलत PIN, फिर से कोशिश करें", unlock: "एडमिन पैनल खोलें", demoPin: "डेमो PIN: 1234",
     badge: "अधिकृत रीसेलर कीज़ · दुनिया भर में डिलीवरी", f3t: "टैक्स बिल", f3d: "चेकआउट पर स्थानीय VAT / GST दिखाया जाता है, डाउनलोड करने योग्य रसीद के साथ।", plusTax: "+ टैक्स", tax: "टैक्स ({r}%)", totalIncl: "कुल (टैक्स सहित)", currency: "मुद्रा", convert: "बदलें", approxNote: "अनुमानित राशि · सैंपल विनिमय दरें", chargedUsd: "भुगतान USD में होगा; स्थानीय राशि अनुमानित है।", fCountry: "देश", aState: "राज्य", aProvince: "प्रांत", aPrefecture: "प्रीफ़ेक्चर", aRegion: "क्षेत्र", aEmirate: "अमीरात", aCounty: "काउंटी", pZip: "ZIP कोड", pPostal: "पोस्टल कोड", pPostcode: "पोस्टकोड", pCep: "CEP", optional: "वैकल्पिक", eRequired: "यह फ़ील्ड ज़रूरी है", ePostal: "गलत फ़ॉर्मेट, उदाहरण: {ex}", eMobile: "सही मोबाइल नंबर डालें, जैसे {ex}", upiIndia: "UPI और नेट बैंकिंग केवल भारत के पते के लिए उपलब्ध हैं।",
+    corpTag: "कंपनियों और ऑफ़िस के लिए", corpTitle: "कॉर्पोरेट बल्क ऑर्डर", corpOff: "{n}% छूट", corpSub: "कंपनियों, स्कूलों और ऑफ़िस के लिए {q}+ लाइसेंस पर", corpB1: "कंपनी के नाम टैक्स बिल (GST / VAT)", corpB2: "एक ही ऑर्डर में सारे PC", corpB3: "प्राथमिकता वाली सेटअप सहायता", corpQuote: "बल्क कोटेशन माँगें", corpHint: "या चेकआउट पर “कंपनी ऑर्डर” चुनें", coToggle: "कंपनी / ऑफ़िस ऑर्डर", coToggleSub: "{q}+ लाइसेंस पर {n}% छूट", fCompany: "कंपनी का नाम", fTaxId: "कंपनी टैक्स ID (GSTIN / VAT)", coDiscount: "कॉर्पोरेट छूट ({n}%)", coUnlock: "{n}% छूट के लिए {k} और लाइसेंस जोड़ें", qTitle: "बल्क कोटेशन माँगें", qSub: "बताइए आपको क्या चाहिए। हमारी कॉर्पोरेट टीम 24 घंटे में जवाब देगी।", qContact: "संपर्क व्यक्ति", qProduct: "प्रोडक्ट", qQty: "लाइसेंस की संख्या", qMsg: "संदेश (वैकल्पिक)", qSend: "अनुरोध भेजें", qThanks: "अनुरोध मिल गया!", qThanksSub: "हम 24 घंटे में {email} पर कोटेशन भेजेंगे।", qEst: "{n}% छूट के बाद अनुमानित कुल", qMin: "कम से कम {q} लाइसेंस", rCompany: "कंपनी",
   },
   mr: {
     all: "सर्व", onePc: "1 पीसी", multi: "मल्टी-डिव्हाइस", total: "टोटल सिक्युरिटी", allProducts: "सर्व उत्पादने",
@@ -259,6 +269,7 @@ const DICT = {
     tOrder: "ऑर्डर यशस्वीपणे झाली", tIdCopied: "ऑर्डर ID कॉपी झाला", tReceipt: "पावती क्लिपबोर्डवर कॉपी झाली",
     adminAccess: "ॲडमिन प्रवेश", enterPin: "तुमचा 4 अंकी ॲडमिन PIN टाका", wrongPin: "चुकीचा PIN, पुन्हा प्रयत्न करा", unlock: "ॲडमिन पॅनेल उघडा", demoPin: "डेमो PIN: 1234",
     badge: "अधिकृत रीसेलर कीज · जगभर डिलिव्हरी", f3t: "टॅक्स बिल", f3d: "चेकआउटवेळी स्थानिक VAT / GST दाखवला जातो, डाउनलोड करता येणाऱ्या पावतीसह.", plusTax: "+ टॅक्स", tax: "टॅक्स ({r}%)", totalIncl: "एकूण (टॅक्ससह)", currency: "चलन", convert: "बदला", approxNote: "अंदाजे रक्कम · नमुना विनिमय दर", chargedUsd: "पेमेंट USD मध्ये होईल; स्थानिक रक्कम अंदाजे आहे.", fCountry: "देश", aState: "राज्य", aProvince: "प्रांत", aPrefecture: "प्रीफेक्चर", aRegion: "प्रदेश", aEmirate: "अमिरात", aCounty: "काउंटी", pZip: "ZIP कोड", pPostal: "पोस्टल कोड", pPostcode: "पोस्टकोड", pCep: "CEP", optional: "ऐच्छिक", eRequired: "हे फील्ड आवश्यक आहे", ePostal: "चुकीचा फॉरमॅट, उदा. {ex}", eMobile: "योग्य मोबाईल नंबर टाका, उदा. {ex}", upiIndia: "UPI आणि नेट बँकिंग फक्त भारतातील पत्त्यांसाठी उपलब्ध आहे.",
+    corpTag: "कंपन्या आणि ऑफिससाठी", corpTitle: "कॉर्पोरेट बल्क ऑर्डर", corpOff: "{n}% सूट", corpSub: "कंपन्या, शाळा आणि ऑफिससाठी {q}+ लायसन्सवर", corpB1: "कंपनीच्या नावे टॅक्स बिल (GST / VAT)", corpB2: "एकाच ऑर्डरमध्ये सर्व PC", corpB3: "प्राधान्याने सेटअप सहाय्य", corpQuote: "बल्क कोटेशन मागवा", corpHint: "किंवा चेकआउटला “कंपनी ऑर्डर” निवडा", coToggle: "कंपनी / ऑफिस ऑर्डर", coToggleSub: "{q}+ लायसन्सवर {n}% सूट", fCompany: "कंपनीचे नाव", fTaxId: "कंपनी टॅक्स ID (GSTIN / VAT)", coDiscount: "कॉर्पोरेट सूट ({n}%)", coUnlock: "{n}% सूटसाठी आणखी {k} लायसन्स जोडा", qTitle: "बल्क कोटेशन मागवा", qSub: "तुम्हाला काय हवे ते सांगा. आमची कॉर्पोरेट टीम 24 तासांत उत्तर देईल.", qContact: "संपर्क व्यक्ती", qProduct: "उत्पादन", qQty: "लायसन्सची संख्या", qMsg: "संदेश (ऐच्छिक)", qSend: "विनंती पाठवा", qThanks: "विनंती मिळाली!", qThanksSub: "आम्ही 24 तासांत {email} वर कोटेशन पाठवू.", qEst: "{n}% सूटनंतर अंदाजे एकूण", qMin: "किमान {q} लायसन्स", rCompany: "कंपनी",
   },
   ar: {
     all: "الكل", onePc: "جهاز واحد", multi: "أجهزة متعددة", total: "الحماية الشاملة", allProducts: "كل المنتجات",
@@ -292,6 +303,7 @@ const DICT = {
     tOrder: "تم تقديم الطلب بنجاح", tIdCopied: "تم نسخ رقم الطلب", tReceipt: "تم نسخ الإيصال",
     adminAccess: "دخول الإدارة", enterPin: "أدخل رمز PIN للإدارة من 4 أرقام", wrongPin: "رمز PIN غير صحيح، حاول مجددًا", unlock: "فتح لوحة الإدارة", demoPin: "رمز PIN التجريبي: 1234",
     badge: "مفاتيح من موزّع معتمد · توصيل لجميع أنحاء العالم", f3t: "فاتورة ضريبية", f3d: "تظهر ضريبة القيمة المضافة المحلية عند الدفع، مع إيصال قابل للتنزيل.", plusTax: "+ الضريبة", tax: "الضريبة ({r}%)", currency: "العملة", convert: "تحويل", approxNote: "مبلغ تقريبي · أسعار صرف تجريبية", chargedUsd: "يتم الخصم بالدولار الأمريكي؛ المبلغ المحلي تقريبي.", fCountry: "الدولة", aState: "الولاية", aProvince: "المقاطعة", aPrefecture: "المحافظة", aRegion: "المنطقة", aEmirate: "الإمارة", aCounty: "المقاطعة", pZip: "الرمز البريدي (ZIP)", pPostal: "الرمز البريدي", pPostcode: "الرمز البريدي", pCep: "CEP", optional: "اختياري", eRequired: "هذا الحقل مطلوب", ePostal: "صيغة غير صحيحة، مثال: {ex}", eMobile: "أدخل رقم جوال صحيحًا، مثل {ex}", upiIndia: "UPI والخدمات المصرفية عبر الإنترنت متاحة للعناوين في الهند فقط.",
+    corpTag: "للشركات والمكاتب", corpTitle: "طلبات الشركات بالجملة", corpOff: "خصم {n}%", corpSub: "على {q}+ تراخيص للشركات والمدارس والمكاتب", corpB1: "فاتورة ضريبية باسم الشركة", corpB2: "طلب واحد لكل أجهزتك", corpB3: "دعم إعداد بأولوية", corpQuote: "اطلب عرض سعر بالجملة", corpHint: "أو اختر “طلب شركة” عند الدفع", coToggle: "طلب شركة / مكتب", coToggleSub: "خصم {n}% على {q}+ تراخيص", fCompany: "اسم الشركة", fTaxId: "الرقم الضريبي للشركة", coDiscount: "خصم الشركات ({n}%)", coUnlock: "أضف {k} تراخيص أخرى للحصول على خصم {n}%", qTitle: "طلب عرض سعر بالجملة", qSub: "أخبرنا بما تحتاجه. يرد فريق الشركات خلال 24 ساعة.", qContact: "الشخص المسؤول", qProduct: "المنتج", qQty: "عدد التراخيص", qMsg: "رسالة (اختياري)", qSend: "إرسال الطلب", qThanks: "تم استلام الطلب!", qThanksSub: "سنرسل عرض السعر إلى {email} خلال 24 ساعة.", qEst: "الإجمالي التقديري بعد خصم {n}%", qMin: "الحد الأدنى {q} تراخيص", rCompany: "الشركة",
   },
   zh: {
     all: "全部", onePc: "1 台电脑", multi: "多设备", total: "全面安全", allProducts: "全部产品",
@@ -325,6 +337,7 @@ const DICT = {
     tOrder: "下单成功", tIdCopied: "订单号已复制", tReceipt: "收据已复制到剪贴板",
     adminAccess: "管理员登录", enterPin: "请输入 4 位管理员 PIN", wrongPin: "PIN 错误，请重试", unlock: "进入管理后台", demoPin: "演示 PIN：1234",
     badge: "授权经销商密钥 · 全球交付", f3t: "税务发票", f3d: "结账时显示当地增值税 / GST，并提供可下载收据。", plusTax: "+ 税", tax: "税费 ({r}%)", currency: "货币", convert: "换算", approxNote: "约合金额 · 示例汇率", chargedUsd: "以美元扣款；当地货币金额仅供参考。", fCountry: "国家/地区", aState: "州", aProvince: "省份", aPrefecture: "都道府县", aRegion: "地区", aEmirate: "酋长国", aCounty: "郡", pZip: "ZIP 邮编", pPostal: "邮政编码", pPostcode: "邮编", pCep: "CEP 邮编", optional: "选填", eRequired: "此项为必填", ePostal: "格式不正确，例如 {ex}", eMobile: "请输入有效手机号，例如 {ex}", upiIndia: "UPI 和网上银行仅适用于印度地址。",
+    corpTag: "面向企业和办公室", corpTitle: "企业批量订购", corpOff: "{n}% 折扣", corpSub: "企业、学校和办公室购买 {q}+ 个许可证即可享受", corpB1: "企业抬头税务发票（GST / VAT）", corpB2: "一个订单覆盖所有电脑", corpB3: "优先安装支持", corpQuote: "获取批量报价", corpHint: "或在结账时勾选“企业订单”", coToggle: "企业 / 办公室订单", coToggleSub: "{q}+ 个许可证享 {n}% 折扣", fCompany: "公司名称", fTaxId: "公司税号（GSTIN / VAT）", coDiscount: "企业折扣（{n}%）", coUnlock: "再添加 {k} 个许可证即可享 {n}% 折扣", qTitle: "申请批量报价", qSub: "告诉我们您的需求，企业团队将在 24 小时内回复。", qContact: "联系人", qProduct: "产品", qQty: "许可证数量", qMsg: "留言（选填）", qSend: "提交申请", qThanks: "已收到您的申请！", qThanksSub: "我们将在 24 小时内把报价发送至 {email}。", qEst: "{n}% 折扣后的预估总价", qMin: "最少 {q} 个许可证", rCompany: "公司",
   },
   es: {
     all: "Todos", onePc: "1 PC", multi: "Multidispositivo", total: "Seguridad total", allProducts: "Todos los productos",
@@ -358,6 +371,7 @@ const DICT = {
     tOrder: "Pedido realizado con éxito", tIdCopied: "ID de pedido copiado", tReceipt: "Recibo copiado al portapapeles",
     adminAccess: "Acceso de administrador", enterPin: "Introduce tu PIN de administrador de 4 dígitos", wrongPin: "PIN incorrecto, inténtalo de nuevo", unlock: "Abrir panel de administración", demoPin: "PIN de demo: 1234",
     badge: "Claves de distribuidor autorizado · Envío a todo el mundo", f3t: "Factura con impuestos", f3d: "El IVA / GST local se muestra al pagar, con recibo descargable.", plusTax: "+ impuestos", tax: "Impuestos ({r}%)", currency: "Moneda", convert: "Convertir", approxNote: "Importe aproximado · tipos de cambio de ejemplo", chargedUsd: "El cargo se hace en USD; el importe local es aproximado.", fCountry: "País", aState: "Estado", aProvince: "Provincia", aPrefecture: "Prefectura", aRegion: "Región", aEmirate: "Emirato", aCounty: "Condado", pZip: "Código ZIP", pPostal: "Código postal", pPostcode: "Código postal", pCep: "CEP", optional: "opcional", eRequired: "Este campo es obligatorio", ePostal: "Formato no válido, p. ej. {ex}", eMobile: "Introduce un móvil válido, p. ej. {ex}", upiIndia: "UPI y la banca en línea solo están disponibles para direcciones en India.",
+    corpTag: "Para empresas y oficinas", corpTitle: "Pedidos corporativos por volumen", corpOff: "{n}% DTO.", corpSub: "En {q}+ licencias para empresas, colegios y oficinas", corpB1: "Factura a nombre de la empresa (IVA)", corpB2: "Un solo pedido para todos tus equipos", corpB3: "Soporte de instalación prioritario", corpQuote: "Pedir presupuesto", corpHint: "O marca “Pedido de empresa” al pagar", coToggle: "Pedido de empresa / oficina", coToggleSub: "{n}% de descuento en {q}+ licencias", fCompany: "Nombre de la empresa", fTaxId: "NIF / CIF de la empresa", coDiscount: "Descuento corporativo ({n}%)", coUnlock: "Añade {k} licencias más para obtener un {n}% de descuento", qTitle: "Solicitar presupuesto por volumen", qSub: "Cuéntanos qué necesitas. Nuestro equipo corporativo responde en 24 horas.", qContact: "Persona de contacto", qProduct: "Producto", qQty: "Número de licencias", qMsg: "Mensaje (opcional)", qSend: "Enviar solicitud", qThanks: "¡Solicitud recibida!", qThanksSub: "Enviaremos un presupuesto a {email} en 24 horas.", qEst: "Total estimado con {n}% de descuento", qMin: "Mínimo {q} licencias", rCompany: "Empresa",
   },
   fr: {
     all: "Tous", onePc: "1 PC", multi: "Multi-appareils", total: "Sécurité totale", allProducts: "Tous les produits",
@@ -391,6 +405,7 @@ const DICT = {
     tOrder: "Commande passée avec succès", tIdCopied: "N° de commande copié", tReceipt: "Reçu copié dans le presse-papiers",
     adminAccess: "Accès administrateur", enterPin: "Saisissez votre PIN administrateur à 4 chiffres", wrongPin: "PIN incorrect, réessayez", unlock: "Ouvrir l'administration", demoPin: "PIN de démo : 1234",
     badge: "Clés de revendeur agréé · Livraison dans le monde entier", f3t: "Facture avec taxes", f3d: "La TVA / GST locale est affichée au paiement, avec reçu téléchargeable.", plusTax: "+ taxes", tax: "Taxes ({r} %)", currency: "Devise", convert: "Convertir", approxNote: "Montant approximatif · taux de change d'exemple", chargedUsd: "Vous êtes débité en USD ; le montant local est approximatif.", fCountry: "Pays", aState: "État", aProvince: "Province", aPrefecture: "Préfecture", aRegion: "Région", aEmirate: "Émirat", aCounty: "Comté", pZip: "Code ZIP", pPostal: "Code postal", pPostcode: "Code postal", pCep: "CEP", optional: "facultatif", eRequired: "Ce champ est obligatoire", ePostal: "Format invalide, ex. {ex}", eMobile: "Saisissez un mobile valide, ex. {ex}", upiIndia: "UPI et la banque en ligne sont disponibles uniquement pour les adresses en Inde.",
+    corpTag: "Pour entreprises et bureaux", corpTitle: "Commandes groupées entreprises", corpOff: "-{n} %", corpSub: "Dès {q} licences pour entreprises, écoles et bureaux", corpB1: "Facture au nom de l'entreprise (TVA)", corpB2: "Une seule commande pour tous vos postes", corpB3: "Assistance d'installation prioritaire", corpQuote: "Demander un devis", corpHint: "Ou cochez « Commande entreprise » au paiement", coToggle: "Commande entreprise / bureau", coToggleSub: "-{n} % dès {q} licences", fCompany: "Nom de l'entreprise", fTaxId: "N° de TVA de l'entreprise", coDiscount: "Remise entreprise ({n} %)", coUnlock: "Ajoutez {k} licences pour obtenir -{n} %", qTitle: "Demander un devis groupé", qSub: "Dites-nous ce dont vous avez besoin. Notre équipe entreprises répond sous 24 h.", qContact: "Personne à contacter", qProduct: "Produit", qQty: "Nombre de licences", qMsg: "Message (facultatif)", qSend: "Envoyer la demande", qThanks: "Demande reçue !", qThanksSub: "Nous enverrons un devis à {email} sous 24 heures.", qEst: "Total estimé après -{n} %", qMin: "Minimum {q} licences", rCompany: "Entreprise",
   },
   de: {
     all: "Alle", onePc: "1 PC", multi: "Mehrere Geräte", total: "Komplettschutz", allProducts: "Alle Produkte",
@@ -424,6 +439,7 @@ const DICT = {
     tOrder: "Bestellung erfolgreich aufgegeben", tIdCopied: "Bestellnummer kopiert", tReceipt: "Beleg in die Zwischenablage kopiert",
     adminAccess: "Admin-Zugang", enterPin: "Geben Sie Ihre 4-stellige Admin-PIN ein", wrongPin: "Falsche PIN, bitte erneut versuchen", unlock: "Admin-Bereich öffnen", demoPin: "Demo-PIN: 1234",
     badge: "Schlüssel vom autorisierten Händler · Weltweite Lieferung", f3t: "Steuerrechnung", f3d: "Die lokale MwSt. / GST wird an der Kasse angezeigt, mit Beleg zum Herunterladen.", plusTax: "+ Steuer", tax: "Steuer ({r} %)", currency: "Währung", convert: "Umrechnen", approxNote: "Ungefährer Betrag · Beispiel-Wechselkurse", chargedUsd: "Abgerechnet wird in USD; der lokale Betrag ist ein Richtwert.", fCountry: "Land", aState: "Bundesstaat", aProvince: "Provinz", aPrefecture: "Präfektur", aRegion: "Region", aEmirate: "Emirat", aCounty: "Grafschaft", pZip: "ZIP-Code", pPostal: "Postleitzahl", pPostcode: "Postleitzahl", pCep: "CEP", optional: "optional", eRequired: "Pflichtfeld", ePostal: "Ungültiges Format, z. B. {ex}", eMobile: "Gültige Handynummer eingeben, z. B. {ex}", upiIndia: "UPI und Onlinebanking sind nur für Adressen in Indien verfügbar.",
+    corpTag: "Für Unternehmen & Büros", corpTitle: "Mengenbestellungen für Firmen", corpOff: "{n} % RABATT", corpSub: "Ab {q} Lizenzen für Firmen, Schulen und Büros", corpB1: "Rechnung auf den Firmennamen (USt.)", corpB2: "Eine Bestellung für alle Ihre PCs", corpB3: "Bevorzugter Installations-Support", corpQuote: "Mengenangebot anfordern", corpHint: "Oder an der Kasse „Firmenbestellung“ wählen", coToggle: "Firmen- / Bürobestellung", coToggleSub: "{n} % Rabatt ab {q} Lizenzen", fCompany: "Firmenname", fTaxId: "USt-IdNr. der Firma", coDiscount: "Firmenrabatt ({n} %)", coUnlock: "Noch {k} Lizenzen für {n} % Rabatt hinzufügen", qTitle: "Mengenangebot anfordern", qSub: "Sagen Sie uns, was Sie brauchen. Unser Firmenteam antwortet innerhalb von 24 Stunden.", qContact: "Ansprechpartner", qProduct: "Produkt", qQty: "Anzahl Lizenzen", qMsg: "Nachricht (optional)", qSend: "Anfrage senden", qThanks: "Anfrage erhalten!", qThanksSub: "Wir senden innerhalb von 24 Stunden ein Angebot an {email}.", qEst: "Geschätzte Summe nach {n} % Rabatt", qMin: "Mindestens {q} Lizenzen", rCompany: "Firma",
   },
   ja: {
     all: "すべて", onePc: "PC 1台", multi: "複数デバイス", total: "総合セキュリティ", allProducts: "すべての製品",
@@ -457,6 +473,7 @@ const DICT = {
     tOrder: "ご注文が完了しました", tIdCopied: "注文番号をコピーしました", tReceipt: "領収書をクリップボードにコピーしました",
     adminAccess: "管理者ログイン", enterPin: "4桁の管理者 PIN を入力", wrongPin: "PIN が違います。もう一度お試しください", unlock: "管理パネルを開く", demoPin: "デモ PIN：1234",
     badge: "正規販売店のライセンスキー · 世界中にお届け", f3t: "税込領収書", f3d: "現地の VAT / GST はお会計時に表示され、領収書をダウンロードできます。", plusTax: "+ 税", tax: "税 ({r}%)", currency: "通貨", convert: "換算", approxNote: "概算金額 · サンプル為替レート", chargedUsd: "お支払いは米ドルで請求されます。現地通貨の金額は目安です。", fCountry: "国・地域", aState: "州", aProvince: "省", aPrefecture: "都道府県", aRegion: "地域", aEmirate: "首長国", aCounty: "カウンティ", pZip: "ZIP コード", pPostal: "郵便番号", pPostcode: "郵便番号", pCep: "CEP", optional: "任意", eRequired: "必須項目です", ePostal: "形式が正しくありません（例：{ex}）", eMobile: "有効な携帯番号を入力してください（例：{ex}）", upiIndia: "UPI とネットバンキングはインドの住所のみご利用いただけます。",
+    corpTag: "法人・オフィス向け", corpTitle: "法人向け一括購入", corpOff: "{n}% OFF", corpSub: "企業・学校・オフィスで {q} ライセンス以上のご購入", corpB1: "会社名義の税込請求書", corpB2: "1 回の注文で全 PC をカバー", corpB3: "優先セットアップサポート", corpQuote: "一括見積もりを依頼", corpHint: "またはお会計時に「法人注文」を選択", coToggle: "法人・オフィスでの注文", coToggleSub: "{q} ライセンス以上で {n}% OFF", fCompany: "会社名", fTaxId: "会社の税番号", coDiscount: "法人割引（{n}%）", coUnlock: "あと {k} ライセンスで {n}% OFF", qTitle: "一括見積もりの依頼", qSub: "ご要望をお知らせください。法人担当が 24 時間以内にご連絡します。", qContact: "ご担当者名", qProduct: "製品", qQty: "ライセンス数", qMsg: "メッセージ（任意）", qSend: "依頼を送信", qThanks: "ご依頼を受け付けました！", qThanksSub: "24 時間以内に {email} へお見積もりをお送りします。", qEst: "{n}% 割引後の概算合計", qMin: "最低 {q} ライセンス", rCompany: "会社名",
   },
   ru: {
     all: "Все", onePc: "1 ПК", multi: "Несколько устройств", total: "Комплексная защита", allProducts: "Все товары",
@@ -490,6 +507,7 @@ const DICT = {
     tOrder: "Заказ успешно оформлен", tIdCopied: "Номер заказа скопирован", tReceipt: "Чек скопирован в буфер обмена",
     adminAccess: "Вход для администратора", enterPin: "Введите 4-значный PIN администратора", wrongPin: "Неверный PIN, попробуйте ещё раз", unlock: "Открыть админ-панель", demoPin: "Демо-PIN: 1234",
     badge: "Ключи от авторизованного реселлера · Доставка по всему миру", f3t: "Счёт с налогом", f3d: "Местный НДС / GST показывается при оформлении, чек можно скачать.", plusTax: "+ налог", tax: "Налог ({r}%)", currency: "Валюта", convert: "Конвертировать", approxNote: "Примерная сумма · примерные курсы", chargedUsd: "Оплата списывается в USD; сумма в местной валюте примерная.", fCountry: "Страна", aState: "Штат", aProvince: "Провинция", aPrefecture: "Префектура", aRegion: "Регион", aEmirate: "Эмират", aCounty: "Графство", pZip: "ZIP-код", pPostal: "Почтовый индекс", pPostcode: "Почтовый индекс", pCep: "CEP", optional: "необязательно", eRequired: "Обязательное поле", ePostal: "Неверный формат, напр. {ex}", eMobile: "Введите корректный номер, напр. {ex}", upiIndia: "UPI и интернет-банк доступны только для адресов в Индии.",
+    corpTag: "Для компаний и офисов", corpTitle: "Корпоративные оптовые заказы", corpOff: "−{n}%", corpSub: "От {q} лицензий для компаний, школ и офисов", corpB1: "Счёт на компанию (с НДС)", corpB2: "Один заказ на все компьютеры", corpB3: "Приоритетная помощь с установкой", corpQuote: "Запросить оптовую цену", corpHint: "Или отметьте «Заказ для компании» при оформлении", coToggle: "Заказ для компании / офиса", coToggleSub: "Скидка {n}% от {q} лицензий", fCompany: "Название компании", fTaxId: "ИНН / VAT компании", coDiscount: "Корпоративная скидка ({n}%)", coUnlock: "Добавьте ещё {k} лицензий для скидки {n}%", qTitle: "Запрос оптового предложения", qSub: "Расскажите, что вам нужно. Корпоративный отдел ответит в течение 24 часов.", qContact: "Контактное лицо", qProduct: "Товар", qQty: "Количество лицензий", qMsg: "Сообщение (необязательно)", qSend: "Отправить запрос", qThanks: "Запрос получен!", qThanksSub: "Мы отправим предложение на {email} в течение 24 часов.", qEst: "Примерная сумма со скидкой {n}%", qMin: "Минимум {q} лицензий", rCompany: "Компания",
   },
   pt: {
     all: "Todos", onePc: "1 PC", multi: "Multidispositivo", total: "Segurança total", allProducts: "Todos os produtos",
@@ -523,6 +541,7 @@ const DICT = {
     tOrder: "Pedido realizado com sucesso", tIdCopied: "Nº do pedido copiado", tReceipt: "Recibo copiado",
     adminAccess: "Acesso admin", enterPin: "Digite seu PIN de admin de 4 dígitos", wrongPin: "PIN incorreto, tente novamente", unlock: "Abrir painel admin", demoPin: "PIN de demo: 1234",
     badge: "Chaves de revendedor autorizado · Entrega mundial", f3t: "Nota fiscal", f3d: "O imposto local (IVA / GST) aparece no checkout, com recibo para baixar.", plusTax: "+ impostos", tax: "Impostos ({r}%)", currency: "Moeda", convert: "Converter", approxNote: "Valor aproximado · câmbio de exemplo", chargedUsd: "A cobrança é em USD; o valor local é aproximado.", fCountry: "País", aState: "Estado", aProvince: "Província", aPrefecture: "Prefeitura", aRegion: "Região", aEmirate: "Emirado", aCounty: "Condado", pZip: "Código ZIP", pPostal: "Código postal", pPostcode: "Código postal", pCep: "CEP", optional: "opcional", eRequired: "Campo obrigatório", ePostal: "Formato inválido, ex.: {ex}", eMobile: "Digite um celular válido, ex.: {ex}", upiIndia: "UPI e internet banking estão disponíveis apenas para endereços na Índia.",
+    corpTag: "Para empresas e escritórios", corpTitle: "Pedidos corporativos em volume", corpOff: "{n}% OFF", corpSub: "Em {q}+ licenças para empresas, escolas e escritórios", corpB1: "Nota fiscal em nome da empresa", corpB2: "Um só pedido para todos os seus PCs", corpB3: "Suporte de instalação prioritário", corpQuote: "Pedir orçamento", corpHint: "Ou marque “Pedido de empresa” no checkout", coToggle: "Pedido de empresa / escritório", coToggleSub: "{n}% de desconto em {q}+ licenças", fCompany: "Nome da empresa", fTaxId: "CNPJ / ID fiscal da empresa", coDiscount: "Desconto corporativo ({n}%)", coUnlock: "Adicione mais {k} licenças para ganhar {n}% de desconto", qTitle: "Solicitar orçamento em volume", qSub: "Conte o que você precisa. Nossa equipe corporativa responde em até 24 horas.", qContact: "Pessoa de contato", qProduct: "Produto", qQty: "Número de licenças", qMsg: "Mensagem (opcional)", qSend: "Enviar solicitação", qThanks: "Solicitação recebida!", qThanksSub: "Enviaremos um orçamento para {email} em até 24 horas.", qEst: "Total estimado com {n}% de desconto", qMin: "Mínimo de {q} licenças", rCompany: "Empresa",
   },
   id: {
     all: "Semua", onePc: "1 PC", multi: "Multi-Perangkat", total: "Total Security", allProducts: "Semua Produk",
@@ -556,6 +575,7 @@ const DICT = {
     tOrder: "Pesanan berhasil dibuat", tIdCopied: "ID pesanan disalin", tReceipt: "Kuitansi disalin",
     adminAccess: "Akses admin", enterPin: "Masukkan PIN admin 4 digit", wrongPin: "PIN salah, coba lagi", unlock: "Buka Panel Admin", demoPin: "PIN demo: 1234",
     badge: "Kunci dari reseller resmi · Pengiriman ke seluruh dunia", f3t: "Faktur pajak", f3d: "PPN / GST lokal ditampilkan saat checkout, dengan kuitansi yang bisa diunduh.", plusTax: "+ pajak", tax: "Pajak ({r}%)", currency: "Mata uang", convert: "Konversi", approxNote: "Perkiraan jumlah · kurs contoh", chargedUsd: "Tagihan dalam USD; jumlah lokal hanya perkiraan.", fCountry: "Negara", aState: "Negara bagian", aProvince: "Provinsi", aPrefecture: "Prefektur", aRegion: "Wilayah", aEmirate: "Emirat", aCounty: "County", pZip: "Kode ZIP", pPostal: "Kode pos", pPostcode: "Kode pos", pCep: "CEP", optional: "opsional", eRequired: "Kolom ini wajib diisi", ePostal: "Format tidak valid, mis. {ex}", eMobile: "Masukkan nomor HP yang valid, mis. {ex}", upiIndia: "UPI dan Net Banking hanya tersedia untuk alamat di India.",
+    corpTag: "Untuk perusahaan & kantor", corpTitle: "Pesanan massal korporat", corpOff: "HEMAT {n}%", corpSub: "Untuk {q}+ lisensi bagi perusahaan, sekolah, dan kantor", corpB1: "Faktur pajak atas nama perusahaan", corpB2: "Satu pesanan untuk semua PC Anda", corpB3: "Dukungan instalasi prioritas", corpQuote: "Minta penawaran massal", corpHint: "Atau centang “Pesanan perusahaan” saat checkout", coToggle: "Pesanan perusahaan / kantor", coToggleSub: "Diskon {n}% untuk {q}+ lisensi", fCompany: "Nama perusahaan", fTaxId: "NPWP / ID pajak perusahaan", coDiscount: "Diskon korporat ({n}%)", coUnlock: "Tambah {k} lisensi lagi untuk diskon {n}%", qTitle: "Minta penawaran massal", qSub: "Beri tahu kebutuhan Anda. Tim korporat kami membalas dalam 24 jam.", qContact: "Nama kontak", qProduct: "Produk", qQty: "Jumlah lisensi", qMsg: "Pesan (opsional)", qSend: "Kirim permintaan", qThanks: "Permintaan diterima!", qThanksSub: "Kami akan mengirim penawaran ke {email} dalam 24 jam.", qEst: "Perkiraan total setelah diskon {n}%", qMin: "Minimal {q} lisensi", rCompany: "Perusahaan",
   },
 };
 
@@ -577,7 +597,7 @@ function makeT(lang) {
   return { t, dev, val, cat, lang, dir: meta.rtl ? "rtl" : "ltr", locale: meta.locale };
 }
 const LangCtx = createContext(null);
-const useT = () => useContext(LangCtx) || { ...makeT("en"), setLang: () => {}, usd: (n) => String(n), conv: (n) => String(n), cur: "USD", setCur: () => {}, rates: { USD: 1 }, taxes: {} };
+const useT = () => useContext(LangCtx) || { ...makeT("en"), setLang: () => {}, usd: (n) => String(n), conv: (n) => String(n), cur: "USD", setCur: () => {}, rates: { USD: 1 }, taxes: {}, corp: { ...DEFAULT_CORP } };
 /* Puts React nodes into a translated sentence: fill("Sent to {email}", { email: <b>..</b> }) */
 const fill = (str, map) => str.split(/(\{\w+\})/).map((part, i) => {
   const m = /^\{(\w+)\}$/.exec(part);
@@ -895,9 +915,12 @@ export default function App() {
   const [filter, setFilter] = useState("All");
   const [query, setQuery] = useState("");
   const [buying, setBuying] = useState(null);
-  const [adminOpen, setAdminOpen] = useState(false);
-  const [pinOpen, setPinOpen] = useState(false);
-  const [authed, setAuthed] = useState(false);
+  const [route, setRoute] = useState(getRoute);
+  const [authed, setAuthedRaw] = useState(() => { try { return sessionStorage.getItem("sv_admin") === "1"; } catch { return false; } });
+  const setAuthed = (v) => { setAuthedRaw(v); try { v ? sessionStorage.setItem("sv_admin", "1") : sessionStorage.removeItem("sv_admin"); } catch {} };
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const [quotes, setQuotes] = useState(() => load(LS_QUOTES, []));
+  const [corpRaw, setCorpRaw] = useState(() => ({ ...DEFAULT_CORP, ...load(LS_CORP, {}) }));
   const [toasts, setToasts] = useState([]);
   const [lang, setLangRaw] = useState(detectLang);
   const [cur, setCurRaw] = useState(() => { const c = load(LS_CUR, null); return c && DEFAULT_RATES[c] !== undefined ? c : LANG_CUR[detectLang()] || "USD"; });
@@ -905,10 +928,11 @@ export default function App() {
   const setLang = (l) => { setLangRaw(l); save(LS_LANG, l); setCur(LANG_CUR[l] || "USD"); };
   const rates = useMemo(() => numMap(ratesRaw), [ratesRaw]);
   const taxes = useMemo(() => numMap(taxRaw), [taxRaw]);
+  const corp = useMemo(() => ({ discount: Math.min(90, Math.max(0, Number(corpRaw.discount) || 0)), minQty: Math.max(1, Math.round(Number(corpRaw.minQty) || 1)) }), [corpRaw]);
   const T = useMemo(() => makeT(lang), [lang]);
   const { t } = T;
   const ctx = {
-    ...T, setLang, cur, setCur, rates, taxes,
+    ...T, setLang, cur, setCur, rates, taxes, corp,
     usd: (n) => fmtMoney(n, "USD", T.locale),
     conv: (n, code = cur) => fmtMoney((Number(n) || 0) * (rates[code] || 0), code, T.locale),
   };
@@ -933,6 +957,14 @@ export default function App() {
   useEffect(() => save(LS_ORDERS, orders), [orders]);
   useEffect(() => save(LS_RATES, ratesRaw), [ratesRaw]);
   useEffect(() => save(LS_TAX, taxRaw), [taxRaw]);
+  useEffect(() => save(LS_QUOTES, quotes), [quotes]);
+  useEffect(() => save(LS_CORP, corpRaw), [corpRaw]);
+  useEffect(() => {
+    const f = () => setRoute(getRoute());
+    window.addEventListener("hashchange", f); window.addEventListener("popstate", f);
+    return () => { window.removeEventListener("hashchange", f); window.removeEventListener("popstate", f); };
+  }, []);
+  useEffect(() => { try { window.scrollTo(0, 0); } catch {} }, [route]);
 
   const toast = (msg) => {
     const id = uid();
@@ -953,7 +985,16 @@ export default function App() {
   }, [products, filter, query]);
 
   const goStore = (f) => { if (f) setFilter(f); document.getElementById("store")?.scrollIntoView({ behavior: "smooth" }); };
-  const openAdmin = () => (authed ? setAdminOpen(true) : setPinOpen(true));
+  /* Separate admin page: #admin here, /admin or admin.yourdomain in production */
+  const openAdmin = () => { if (getRoute() !== "admin") location.hash = "admin"; };
+  const goStorefront = () => {
+    try {
+      if (location.hostname.startsWith("admin.")) { location.href = `${location.protocol}//${location.host.replace(/^admin\./, "")}/`; return; }
+      if (/\/admin\/?$/.test(location.pathname)) history.pushState(null, "", location.pathname.replace(/\/admin\/?$/, "/") + location.search);
+      else history.pushState(null, "", location.pathname + location.search);
+    } catch {}
+    setRoute("store");
+  };
   const placeOrder = (order) => {
     // PRODUCTION: await supabase.from("orders").insert(order) after server-side Razorpay signature verification.
     setOrders((o) => [order, ...o]);
@@ -963,6 +1004,20 @@ export default function App() {
   const makeDemo = () => { const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; let k = ""; for (let i = 0; i < 8; i++) k += A[Math.floor(Math.random() * A.length)]; return { id: newOrderId(), key: k }; };
   const [demo, setDemo] = useState(makeDemo);
   useEffect(() => { const h = setInterval(() => setDemo(makeDemo()), 15000); return () => clearInterval(h); }, []);
+
+  if (route === "admin") return (
+    <LangCtx.Provider value={ctx}>
+      {authed ? (
+        <AdminApp products={products} setProducts={setProducts} orders={orders} setOrders={setOrders} toast={toast}
+          ratesRaw={ratesRaw} setRatesRaw={setRatesRaw} taxRaw={taxRaw} setTaxRaw={setTaxRaw} rates={rates}
+          quotes={quotes} setQuotes={setQuotes} corpRaw={corpRaw} setCorpRaw={setCorpRaw}
+          onClose={goStorefront} onLogout={() => { setAuthed(false); toast("Admin locked"); }} />
+      ) : (
+        <AdminLogin onOk={() => setAuthed(true)} onBack={goStorefront} />
+      )}
+      <Toasts items={toasts} />
+    </LangCtx.Provider>
+  );
 
   return (
     <LangCtx.Provider value={ctx}>
@@ -1005,7 +1060,7 @@ export default function App() {
           <div className="absolute right-0 top-40 h-64 w-64 rounded-full bg-emerald-200/40 blur-3xl" />
           <div className="sv-grid absolute inset-0 opacity-[.35]" />
         </div>
-        <div className="relative mx-auto grid max-w-7xl items-center gap-10 px-4 pb-14 pt-12 sm:px-6 lg:grid-cols-[1.15fr_1fr] lg:pb-20 lg:pt-16">
+        <div className="relative mx-auto grid max-w-7xl items-center gap-10 px-4 pb-14 pt-12 sm:px-6 lg:grid-cols-[1.1fr_1fr] lg:pb-20 lg:pt-16 xl:grid-cols-[1fr_1.35fr]">
           <div className="min-w-0">
             <span className="inline-flex items-center gap-2 rounded-full border border-indigo-100 bg-white/80 px-3 py-1 text-xs font-semibold text-indigo-700 shadow-sm backdrop-blur">
               <Globe className="h-3.5 w-3.5" /> {t("badge")}
@@ -1045,9 +1100,11 @@ export default function App() {
             </div>
           </div>
 
-          {/* Hero visual: delivery preview */}
-          <div className="relative w-full min-w-0 lg:max-w-md lg:justify-self-end">
-            <div className="sv-float rounded-3xl border border-white/70 bg-white/70 p-5 shadow-2xl shadow-indigo-900/10 backdrop-blur-xl">
+          {/* Hero visual: corporate bulk offer + delivery preview, side by side */}
+          <div className="grid w-full min-w-0 items-stretch gap-5 md:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+          <CorporateCard onQuote={() => setQuoteOpen(true)} />
+          <div className="relative min-w-0">
+            <div className="sv-float h-full rounded-3xl border border-white/70 bg-white/70 p-5 shadow-2xl shadow-indigo-900/10 backdrop-blur-xl">
               <div className="flex items-center gap-3">
                 <span className="grid h-11 w-11 place-items-center rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-500 text-white shadow-lg shadow-emerald-500/30"><ShieldCheck className="h-6 w-6" /></span>
                 <div><div className="text-sm font-semibold text-slate-900">{t("hcTitle")}</div><div className="text-xs text-slate-500"><bdi key={demo.id} className="sv-fade inline-block tabular-nums">{demo.id}</bdi> · {t("hcAgo")}</div></div>
@@ -1068,10 +1125,11 @@ export default function App() {
               </div>
               <p className="mt-2 text-[11px] text-slate-400">{t("illus")}</p>
             </div>
-            <div className="absolute -bottom-5 -start-4 hidden items-center gap-2 rounded-2xl border border-white/70 bg-white/80 px-3.5 py-2.5 shadow-xl backdrop-blur sm:flex">
+            <div className="absolute -bottom-5 end-4 hidden items-center gap-2 rounded-2xl border border-white/70 bg-white/80 px-3.5 py-2.5 shadow-xl backdrop-blur sm:flex">
               <div className="flex">{[0, 1, 2, 3, 4].map((i) => <Star key={i} className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />)}</div>
               <span className="text-xs font-semibold text-slate-700">{t("topRated")}</span>
             </div>
+          </div>
           </div>
         </div>
       </section>
@@ -1118,12 +1176,7 @@ export default function App() {
 
       {/* ------------------------- MODALS ------------------------- */}
       {buying && <Checkout product={buying} onClose={() => setBuying(null)} onPlaced={placeOrder} toast={toast} />}
-      <PinModal open={pinOpen} onClose={() => setPinOpen(false)} onOk={() => { setAuthed(true); setPinOpen(false); setAdminOpen(true); }} />
-      {adminOpen && (
-        <AdminPanel products={products} setProducts={setProducts} orders={orders} setOrders={setOrders} toast={toast}
-          ratesRaw={ratesRaw} setRatesRaw={setRatesRaw} taxRaw={taxRaw} setTaxRaw={setTaxRaw} rates={rates}
-          onClose={() => setAdminOpen(false)} onLogout={() => { setAuthed(false); setAdminOpen(false); toast("Logged out of Admin"); }} />
-      )}
+      {quoteOpen && <QuoteModal products={products} onClose={() => setQuoteOpen(false)} onSubmit={(q) => setQuotes((x) => [q, ...x])} />}
       <Toasts items={toasts} />
     </div>
     </LangCtx.Provider>
@@ -1214,7 +1267,7 @@ function Stepper({ step }) {
 }
 
 function Checkout({ product, onClose, onPlaced, toast }) {
-  const { t, dev, val, lang, locale, usd, conv, cur, rates, taxes } = useT();
+  const { t, dev, val, lang, locale, usd, conv, cur, rates, taxes, corp } = useT();
   const [step, setStep] = useState(0);
   const [qty, setQty] = useState(1);
   const [cust, setCust] = useState(() => ({ ...EMPTY_CUST, country: LANG_COUNTRY[lang] || "US" }));
@@ -1222,8 +1275,12 @@ function Checkout({ product, onClose, onPlaced, toast }) {
   const [order, setOrder] = useState(null);
   const C = COUNTRIES[cust.country] || COUNTRIES.US;
   const taxRate = taxes[cust.country] ?? 0;
-  const amt = calc(product.price, qty, taxRate);
-  const errors = validateCust(cust);
+  const [isCorp, setIsCorp] = useState(false);
+  const [company, setCompany] = useState("");
+  const [taxId, setTaxId] = useState("");
+  const eligible = isCorp && qty >= corp.minQty;
+  const amt = calc(product.price, qty, taxRate, eligible ? corp.discount : 0);
+  const errors = { ...validateCust(cust), ...(isCorp && company.trim().length < 2 ? { company: ["eRequired"] } : {}) };
   const valid = Object.keys(errors).length === 0;
   const countryOpts = useMemo(() => Object.keys(COUNTRIES).map((k) => [k, regionName(k, locale)]).sort((a, b) => a[1].localeCompare(b[1], locale)), [locale]);
 
@@ -1237,7 +1294,7 @@ function Checkout({ product, onClose, onPlaced, toast }) {
   const blur = (k) => () => setTouched((x) => ({ ...x, [k]: true }));
   const err = (k) => touched[k] && errors[k] && t(errors[k][0], errors[k][1]);
   const proceed = () => {
-    if (!valid) { setTouched(Object.fromEntries(Object.keys(EMPTY_CUST).map((k) => [k, true]))); return; }
+    if (!valid) { setTouched(Object.fromEntries([...Object.keys(EMPTY_CUST), "company"].map((k) => [k, true]))); return; }
     setStep(1);
   };
 
@@ -1289,14 +1346,18 @@ function Checkout({ product, onClose, onPlaced, toast }) {
                 <span className="text-xs font-medium text-slate-500">{t("qty")}</span>
                 <div className="flex items-center rounded-xl border border-slate-200 bg-white">
                   <button onClick={() => setQty((q) => Math.max(1, q - 1))} disabled={qty <= 1} className="grid h-8 w-8 place-items-center text-slate-600 transition hover:text-indigo-600 disabled:opacity-30" aria-label="Decrease"><Minus className="h-4 w-4" /></button>
-                  <span key={qty} className="sv-pop w-8 text-center text-sm font-bold text-slate-900">{qty}</span>
-                  <button onClick={() => setQty((q) => Math.min(20, q + 1))} className="grid h-8 w-8 place-items-center text-slate-600 transition hover:text-indigo-600" aria-label="Increase"><Plus className="h-4 w-4" /></button>
+                  <input type="number" min="1" max="500" inputMode="numeric" value={qty} aria-label={t("qty")} onChange={(e) => setQty(Math.max(1, Math.min(500, Math.round(+e.target.value) || 1)))}
+                    className="w-12 bg-transparent text-center text-sm font-bold text-slate-900 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
+                  <button onClick={() => setQty((q) => Math.min(500, q + 1))} className="grid h-8 w-8 place-items-center text-slate-600 transition hover:text-indigo-600" aria-label="Increase"><Plus className="h-4 w-4" /></button>
                 </div>
               </div>
             </div>
           </div>
           <div className="mt-3 space-y-1.5 rounded-2xl border border-slate-200 p-4 text-sm">
             <div className="flex justify-between gap-3 text-slate-600"><span>{t("subtotal")} ({qty} × <bdi>{usd(product.price)}</bdi>)</span><bdi className="tabular-nums">{usd(amt.subtotal)}</bdi></div>
+            {amt.discount > 0 && (
+              <div className="flex justify-between gap-3 font-semibold text-emerald-600"><span className="flex items-center gap-1.5"><Building2 className="h-3.5 w-3.5" />{t("coDiscount", { n: corp.discount })}</span><bdi className="tabular-nums">−{usd(amt.discount)}</bdi></div>
+            )}
             <div className="flex justify-between gap-3 text-slate-600">
               <span className="flex items-center gap-1.5">{t("tax", { r: taxRate })} · <Flag c={COUNTRY_FLAG[cust.country]} className="h-3 w-[18px]" />{regionName(cust.country, locale)}</span>
               <bdi className="tabular-nums">{usd(amt.tax)}</bdi>
@@ -1306,6 +1367,30 @@ function Checkout({ product, onClose, onPlaced, toast }) {
               <div className="flex items-center justify-between gap-3 rounded-xl bg-indigo-50/70 px-3 py-2 text-xs text-indigo-700">
                 <span className="flex items-center gap-1.5"><RefreshCw className="h-3 w-3" />{t("approxNote")}</span>
                 <span className="flex items-center gap-1.5 font-bold"><Flag c={CUR_FLAG[cur]} className="h-3 w-[18px]" /><bdi className="tabular-nums">≈ {conv(amt.total)}</bdi></span>
+              </div>
+            )}
+          </div>
+
+          {/* Corporate / office order */}
+          <div className={cx("mt-3 rounded-2xl border p-4 transition", isCorp ? "border-indigo-200 bg-indigo-50/50" : "border-slate-200")}>
+            <label className="flex cursor-pointer items-center gap-3">
+              <input type="checkbox" checked={isCorp} onChange={(e) => setIsCorp(e.target.checked)} className="h-5 w-5 shrink-0 accent-indigo-600" />
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-indigo-100 text-indigo-600"><Building2 className="h-5 w-5" /></span>
+              <span className="min-w-0 flex-1"><span className="block text-sm font-semibold text-slate-900">{t("coToggle")}</span><span className="block text-xs text-slate-500">{t("coToggleSub", { n: corp.discount, q: corp.minQty })}</span></span>
+              <span className="shrink-0 rounded-lg bg-amber-300 px-2 py-0.5 text-xs font-extrabold text-slate-900">{t("corpOff", { n: corp.discount })}</span>
+            </label>
+            {isCorp && (
+              <div className="mt-3 space-y-3">
+                {!eligible && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                    <span>{t("coUnlock", { k: corp.minQty - qty, n: corp.discount })}</span>
+                    <button type="button" onClick={() => setQty(corp.minQty)} className="shrink-0 rounded-lg bg-amber-200 px-2.5 py-1 font-bold transition hover:bg-amber-300">× {corp.minQty}</button>
+                  </div>
+                )}
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label={t("fCompany")} icon={Building2} error={err("company")}><input className={inputCls(err("company"))} value={company} onChange={(e) => setCompany(e.target.value)} onBlur={blur("company")} autoComplete="organization" /></Field>
+                  <Field label={t("fTaxId")} required={false}><input dir="ltr" className={inputCls(false)} value={taxId} onChange={(e) => setTaxId(e.target.value.toUpperCase().slice(0, 20))} /></Field>
+                </div>
               </div>
             )}
           </div>
@@ -1346,7 +1431,8 @@ function Checkout({ product, onClose, onPlaced, toast }) {
               id: newOrderId(), createdAt: new Date().toISOString(),
               customer: { ...cust, name: cust.name.trim(), email: cust.email.trim(), street: cust.street.trim(), city: cust.city.trim(), region: cust.region.trim(), postal: cust.postal.trim(), mobile: normPhone(cust.mobile), dial: C.dial },
               productId: product.id, productName: product.name, brand: product.brand, validity: product.validity, devices: product.devices,
-              unitPrice: product.price, qty, ...amt, taxRate, currency: "USD", displayCurrency: cur, displayRate: rates[cur] || 1,
+              unitPrice: product.price, qty, ...amt, taxRate, discountRate: eligible ? corp.discount : 0,
+              corporate: isCorp ? { company: company.trim(), taxId: taxId.trim() } : null, currency: "USD", displayCurrency: cur, displayRate: rates[cur] || 1,
               method, methodDetail, status: "Paid", paymentId: "pay_demo_" + uid(),
             };
             onPlaced(o); setOrder(o); setStep(2); toast(t("tOrder"));
@@ -1543,10 +1629,10 @@ function receiptHTML(o) {
 .muted{color:#64748b}table{width:100%;border-collapse:collapse;margin-top:16px}td,th{padding:8px;border-bottom:1px solid #e2e8f0;text-align:left}
 .r{text-align:right}.tot td{font-weight:700;font-size:16px;border-top:2px solid #0f172a}.badge{display:inline-block;background:#ecfdf5;color:#047857;padding:2px 10px;border-radius:99px;font-weight:600;font-size:12px}</style></head>
 <body><h1>ShieldVault Store — Tax Receipt</h1><p class="muted">Order ${esc(o.id)} · ${esc(fmtDate(o.createdAt, "en-GB"))} · <span class="badge">${esc(o.status)}</span></p>
-<p><b>Billed to:</b> ${esc(c.name)}<br>${esc(c.email)} · ${esc(c.dial || "+91")} ${esc(c.mobile)}<br>${esc(formatAddress(c, "en"))}</p>
+<p><b>Billed to:</b> ${o.corporate ? `${esc(o.corporate.company)}${o.corporate.taxId ? " (Tax ID " + esc(o.corporate.taxId) + ")" : ""}<br>Attn: ` : ""}${esc(c.name)}<br>${esc(c.email)} · ${esc(c.dial || "+91")} ${esc(c.mobile)}<br>${esc(formatAddress(c, "en"))}</p>
 <table><tr><th>Item</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Amount</th></tr>
 <tr><td>${esc(o.productName)}<br><span class="muted">${esc(o.validity)} · ${esc(deviceLabel(o.devices))}</span></td><td class="r">${o.qty}</td><td class="r">${m(o.unitPrice)}</td><td class="r">${m(o.subtotal)}</td></tr>
-<tr><td colspan="3" class="r">Tax (${esc(taxRate)}% · ${esc(regionName(c.country || "IN", "en"))})</td><td class="r">${m(taxAmt)}</td></tr><tr class="tot"><td colspan="3" class="r">Total paid (${esc(code)})</td><td class="r">${m(o.total)}</td></tr></table>
+${o.discount > 0 ? `<tr><td colspan="3" class="r">Corporate discount (${esc(o.discountRate)}%)</td><td class="r">−${m(o.discount)}</td></tr>` : ""}<tr><td colspan="3" class="r">Tax (${esc(taxRate)}% · ${esc(regionName(c.country || "IN", "en"))})</td><td class="r">${m(taxAmt)}</td></tr><tr class="tot"><td colspan="3" class="r">Total paid (${esc(code)})</td><td class="r">${m(o.total)}</td></tr></table>
 ${o.displayCurrency && o.displayCurrency !== code ? `<p class="muted">Approx. ${esc(fmtMoney(o.total * o.displayRate, o.displayCurrency, "en-US"))} at 1 ${esc(code)} = ${esc(o.displayRate)} ${esc(o.displayCurrency)} (indicative rate).</p>` : ""}
 <p><b>Payment:</b> ${esc(o.method)} (${esc(o.methodDetail)}) · Ref ${esc(o.paymentId)}</p>
 <p class="muted">License key(s) are delivered to the email and WhatsApp number above. Demo receipt — no real payment was made.</p></body></html>`;
@@ -1589,6 +1675,7 @@ function Confirmation({ order: o, onClose, toast }) {
           [t("rProduct"), `${o.productName} × ${o.qty}`],
           [t("rPlan"), `${val(o.validity)} · ${dev(o.devices)}`],
           [t("rCustomer"), c.name],
+          ...(o.corporate ? [[t("rCompany"), o.corporate.company + (o.corporate.taxId ? ` · ${o.corporate.taxId}` : "")]] : []),
           [t("rContact"), `${c.email} · ${c.dial} ${c.mobile}`],
           [t("rAddress"), formatAddress(c, locale)],
           [t("rPayment"), `${methodLabel} · ${o.methodDetail}`],
@@ -1598,6 +1685,7 @@ function Confirmation({ order: o, onClose, toast }) {
         ))}
         <div className="space-y-1 bg-slate-50/70 px-4 py-3">
           <div className="flex justify-between text-slate-500"><span>{t("subtotal")}</span><bdi>{usd(o.subtotal)}</bdi></div>
+          {o.discount > 0 && <div className="flex justify-between font-semibold text-emerald-600"><span>{t("coDiscount", { n: o.discountRate })}</span><bdi>−{usd(o.discount)}</bdi></div>}
           <div className="flex justify-between text-slate-500"><span>{t("tax", { r: o.taxRate })}</span><bdi>{usd(o.tax)}</bdi></div>
           <div className="flex justify-between text-base font-bold text-slate-900"><span>{t("totalPaid")}</span><bdi>{usd(o.total)}</bdi></div>
           {local && <div className="flex justify-between text-xs font-semibold text-indigo-600"><span>{t("approxNote")}</span><bdi className="flex items-center gap-1.5"><Flag c={CUR_FLAG[o.displayCurrency]} className="h-3 w-[18px]" />≈ {local}</bdi></div>}
@@ -1612,44 +1700,18 @@ function Confirmation({ order: o, onClose, toast }) {
   );
 }
 
-/* ------------------------------ PIN MODAL ------------------------------ */
-function PinModal({ open, onClose, onOk }) {
-  const { t } = useT();
-  const [pin, setPin] = useState("");
-  const [bad, setBad] = useState(false);
-  const ref = useRef(null);
-  useEffect(() => { if (open) { setPin(""); setBad(false); setTimeout(() => ref.current && ref.current.focus(), 50); } }, [open]);
-  const submit = (e) => {
-    e.preventDefault();
-    if (pin === ADMIN_PIN) onOk(); else { setBad(true); setPin(""); }
-  };
-  return (
-    <Modal open={open} onClose={onClose}>
-      <form onSubmit={submit} className="p-6 text-center sm:p-8">
-        <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-500/30"><Lock className="h-6 w-6" /></div>
-        <h2 className="mt-4 font-display text-xl font-bold text-slate-900">{t("adminAccess")}</h2>
-        <p className="text-sm text-slate-500">{t("enterPin")}</p>
-        <input ref={ref} dir="ltr" value={pin} onChange={(e) => { setPin(e.target.value.replace(/\D/g, "").slice(0, 4)); setBad(false); }} inputMode="numeric" type="password"
-          className={cx("mx-auto mt-5 block w-44 rounded-2xl border bg-slate-50 py-3 text-center font-mono text-2xl tracking-[0.6em] outline-none transition focus:ring-4", bad ? "sv-shake border-rose-300 ring-rose-100" : "border-slate-200 focus:border-indigo-400 focus:ring-indigo-100")} placeholder="••••" />
-        {bad && <p className="mt-2 text-sm text-rose-600">{t("wrongPin")}</p>}
-        <button type="submit" disabled={pin.length < 4} className="mt-5 w-full rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-40">{t("unlock")}</button>
-        <p className="mt-3 text-xs text-slate-400">{t("demoPin")}</p>
-      </form>
-    </Modal>
-  );
-}
-
 /* ------------------------------ ADMIN PANEL (English, USD) ------------------------------ */
 const EMPTY_FORM = { name: "", brand: "", image: "", mrp: "", price: "", validity: "1 Year", devices: "1", category: "Total Security", description: "", features: "" };
 const orderCur = (o) => o.currency || "INR"; // orders before the USD switch were in INR
 
-function AdminPanel({ products, setProducts, orders, setOrders, onClose, onLogout, toast, ratesRaw, setRatesRaw, taxRaw, setTaxRaw, rates }) {
+function AdminApp({ products, setProducts, orders, setOrders, onClose, onLogout, toast, ratesRaw, setRatesRaw, taxRaw, setTaxRaw, rates, quotes, setQuotes, corpRaw, setCorpRaw }) {
   const [tab, setTab] = useState("add");
   const [form, setForm] = useState(EMPTY_FORM);
   const [editId, setEditId] = useState(null);
   const [fErr, setFErr] = useState({});
   const [confirmDel, setConfirmDel] = useState(null);
   const [oq, setOq] = useState("");
+  const [delQ, setDelQ] = useState(null);
   const toUSD = (o) => (orderCur(o) === "USD" ? o.total : o.total / (rates[orderCur(o)] || 1));
   const revenue = orders.reduce((s, o) => s + toUSD(o), 0);
 
@@ -1694,35 +1756,46 @@ function AdminPanel({ products, setProducts, orders, setOrders, onClose, onLogou
   const filteredOrders = orders.filter((o) => !oq || [o.id, o.customer.name, o.customer.email, o.customer.mobile, o.productName, o.customer.country].join(" ").toLowerCase().includes(oq.toLowerCase()));
 
   const exportCSV = async () => {
-    const head = ["Order ID", "Date/Time", "Customer Name", "Email", "Phone", "Country", "Address", "Antivirus", "Quantity", "Unit Price", "Subtotal", "Tax %", "Tax", "Total Paid", "Currency", "Customer Currency", "Approx. in Customer Currency", "Payment Method", "Payment Detail", "Status"];
+    const head = ["Order ID", "Date/Time", "Customer Name", "Company", "Company Tax ID", "Email", "Phone", "Country", "Address", "Antivirus", "Quantity", "Unit Price", "Subtotal", "Corporate Discount", "Tax %", "Tax", "Total Paid", "Currency", "Customer Currency", "Approx. in Customer Currency", "Payment Method", "Payment Detail", "Status"];
     const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const rows = orders.map((o) => [o.id, fmtDate(o.createdAt, "en-GB"), o.customer.name, o.customer.email, `${o.customer.dial || "+91"} ${o.customer.mobile}`, COUNTRY_EN[o.customer.country || "IN"], formatAddress(o.customer, "en"), o.productName, o.qty, o.unitPrice, o.subtotal, o.taxRate ?? 18, o.tax ?? o.gst, o.total, orderCur(o), o.displayCurrency || orderCur(o), o.displayCurrency ? r2(o.total * o.displayRate) : o.total, o.method, o.methodDetail, o.status].map(q).join(","));
+    const rows = orders.map((o) => [o.id, fmtDate(o.createdAt, "en-GB"), o.customer.name, o.corporate?.company || "", o.corporate?.taxId || "", o.customer.email, `${o.customer.dial || "+91"} ${o.customer.mobile}`, COUNTRY_EN[o.customer.country || "IN"], formatAddress(o.customer, "en"), o.productName, o.qty, o.unitPrice, o.subtotal, o.discount || 0, o.taxRate ?? 18, o.tax ?? o.gst, o.total, orderCur(o), o.displayCurrency || orderCur(o), o.displayCurrency ? r2(o.total * o.displayRate) : o.total, o.method, o.methodDetail, o.status].map(q).join(","));
     const csv = "﻿" + [head.map(q).join(","), ...rows].join("\n");
     const d = new Date();
     const r = await offerFile(`shieldvault-orders-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.csv`, csv, "text/csv");
     toast(r === "copied" ? "CSV copied to clipboard" : r === "declined" ? "Export cancelled" : `Exported ${orders.length} orders`);
   };
 
-  const tabs = [["add", editId ? "Edit Product" : "Add Product", PlusCircle], ["manage", `Products (${products.length})`, Package], ["orders", `Orders (${orders.length})`, ClipboardList], ["rates", "Currency & Tax", Coins]];
+  const tabs = [["add", editId ? "Edit Product" : "Add Product", PlusCircle], ["manage", `Products (${products.length})`, Package], ["orders", `Orders (${orders.length})`, ClipboardList], ["quotes", `Corporate Quotes (${quotes.length})`, Building2], ["rates", "Rates & Offers", Coins]];
 
   return (
-    <Modal open wide onClose={onClose}>
-      <div dir="ltr" lang="en">
-      <div className="sticky top-0 z-10 border-b border-slate-100 bg-white/90 backdrop-blur">
-        <div className="flex items-center gap-3 px-5 py-4">
-          <span className="grid h-10 w-10 place-items-center rounded-xl bg-slate-900 text-white"><LayoutDashboard className="h-5 w-5" /></span>
-          <div><div className="font-display text-lg font-bold leading-tight text-slate-900">Admin Panel</div><div className="text-xs text-slate-500">{orders.length} orders · {usdEN(revenue)} revenue · prices in USD</div></div>
-          <div className="ml-auto flex gap-1">
-            <button onClick={onLogout} className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"><LogOut className="h-4 w-4" /><span className="hidden sm:inline">Lock</span></button>
-            <button onClick={onClose} className="grid h-9 w-9 place-items-center rounded-xl text-slate-400 transition hover:bg-slate-100 hover:text-slate-700" aria-label="Close"><X className="h-5 w-5" /></button>
+    <div dir="ltr" lang="en" className="min-h-screen bg-slate-100 text-slate-800 antialiased">
+      <header className="sticky top-0 z-30 bg-slate-900 text-white shadow-lg shadow-slate-900/20">
+        <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-3 sm:px-6">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600"><Shield className="h-5 w-5" /></span>
+          <div className="min-w-0">
+            <div className="font-display text-[17px] font-bold leading-tight">ShieldVault <span className="text-indigo-300">Admin</span></div>
+            <div className="flex items-center gap-1.5 truncate font-mono text-[11px] text-slate-400"><Lock className="h-3 w-3 shrink-0" />{adminAddress()}</div>
+          </div>
+          <div className="ml-auto flex items-center gap-1.5">
+            <button onClick={onClose} className="flex h-9 items-center gap-1.5 rounded-xl px-3 text-sm font-medium text-slate-300 transition hover:bg-white/10 hover:text-white"><ArrowLeft className="h-4 w-4" /><span className="hidden sm:inline">View store</span></button>
+            <button onClick={onLogout} className="flex h-9 items-center gap-1.5 rounded-xl bg-white/10 px-3 text-sm font-semibold text-white transition hover:bg-white/20"><LogOut className="h-4 w-4" /><span className="hidden sm:inline">Lock</span></button>
           </div>
         </div>
-        <div className="flex gap-1 overflow-x-auto px-4 pb-3">
-          {tabs.map(([k, l, I]) => (
-            <button key={k} onClick={() => setTab(k)} className={cx("flex items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 text-sm font-semibold transition", tab === k ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-100" : "text-slate-500 hover:bg-slate-100")}><I className="h-4 w-4" />{l}</button>
-          ))}
-        </div>
-      </div>
+      </header>
+      <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:grid lg:grid-cols-[230px_minmax(0,1fr)] lg:gap-6 lg:py-8">
+        <aside className="mb-4 lg:mb-0">
+          <div className="mb-3 hidden rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 lg:block">
+            <div className="text-xs font-medium text-slate-500">Revenue (USD)</div>
+            <div className="font-display text-2xl font-extrabold text-slate-900">{usdEN(revenue)}</div>
+            <div className="mt-1 text-xs text-slate-500">{orders.length} orders · {quotes.filter((q) => q.status === "New").length} new quotes</div>
+          </div>
+          <nav className="no-scrollbar flex gap-1 overflow-x-auto rounded-2xl bg-white p-1.5 shadow-sm ring-1 ring-slate-200 lg:sticky lg:top-24 lg:flex-col">
+            {tabs.map(([k, l, I]) => (
+              <button key={k} onClick={() => setTab(k)} className={cx("flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2.5 text-sm font-semibold transition lg:w-full", tab === k ? "bg-indigo-600 text-white shadow-md shadow-indigo-500/25" : "text-slate-600 hover:bg-slate-100")}><I className="h-4 w-4 shrink-0" />{l}</button>
+            ))}
+          </nav>
+        </aside>
+        <main className="min-w-0 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-slate-200">
 
       {/* TAB 1 — ADD / EDIT */}
       {tab === "add" && (
@@ -1853,7 +1926,7 @@ function AdminPanel({ products, setProducts, orders, setOrders, onClose, onLogou
                     <tr key={o.id} className="align-top transition hover:bg-indigo-50/30">
                       <td className="whitespace-nowrap px-3 py-3 font-mono text-xs font-bold text-indigo-700">{o.id}</td>
                       <td className="whitespace-nowrap px-3 py-3 text-xs text-slate-500">{fmtDate(o.createdAt, "en-GB")}</td>
-                      <td className="px-3 py-3 font-medium text-slate-900">{o.customer.name}</td>
+                      <td className="px-3 py-3 font-medium text-slate-900">{o.customer.name}{o.corporate && <div className="mt-1 inline-flex items-center gap-1 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700"><Building2 className="h-3 w-3" />{o.corporate.company}</div>}</td>
                       <td className="px-3 py-3 text-slate-600">{o.customer.email}</td>
                       <td className="whitespace-nowrap px-3 py-3 text-slate-600">{o.customer.dial || "+91"} {o.customer.mobile}</td>
                       <td className="max-w-[260px] px-3 py-3 text-xs text-slate-500">
@@ -1866,6 +1939,7 @@ function AdminPanel({ products, setProducts, orders, setOrders, onClose, onLogou
                         <div className="font-bold text-slate-900">{fmtMoney(o.total, orderCur(o), "en-US")}</div>
                         {o.displayCurrency && o.displayCurrency !== orderCur(o) && <div className="text-xs text-slate-400">≈ {fmtMoney(o.total * o.displayRate, o.displayCurrency, "en-US")}</div>}
                         <div className="text-[11px] text-slate-400">tax {o.taxRate ?? 18}%</div>
+                        {o.discount > 0 && <div className="text-[11px] font-semibold text-emerald-600">−{o.discountRate}% corporate</div>}
                       </td>
                       <td className="px-3 py-3">
                         <select value={o.status} onChange={(e) => { const v = e.target.value; setOrders((os) => os.map((x) => (x.id === o.id ? { ...x, status: v } : x))); }}
@@ -1882,14 +1956,72 @@ function AdminPanel({ products, setProducts, orders, setOrders, onClose, onLogou
         </div>
       )}
 
-      {/* TAB 4 — CURRENCY & TAX RATES */}
+      {/* TAB 4 — CORPORATE QUOTES */}
+      {tab === "quotes" && (
+        <div className="p-5 sm:p-6">
+          <div className="mb-4">
+            <div className="font-semibold text-slate-900">Corporate bulk quote requests</div>
+            <div className="text-xs text-slate-500">Sent from the “Get a bulk quote” form on the storefront. Reply by email, then update the status.</div>
+          </div>
+          {quotes.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 p-10 text-center">
+              <Building2 className="mx-auto h-8 w-8 text-slate-300" />
+              <p className="mt-2 text-sm font-semibold text-slate-600">No quote requests yet</p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-2xl border border-slate-200">
+              <table className="w-full min-w-[1000px] text-left text-sm">
+                <thead className="bg-slate-50 text-xs font-semibold text-slate-500">
+                  <tr>{["Quote ID", "Date", "Company", "Contact", "Country", "Product × Qty", "Est. value", "Status", ""].map((h) => <th key={h} className="whitespace-nowrap px-3 py-3">{h}</th>)}</tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {quotes.map((q) => (
+                    <tr key={q.id} className="align-top transition hover:bg-indigo-50/30">
+                      <td className="whitespace-nowrap px-3 py-3 font-mono text-xs font-bold text-indigo-700">{q.id}</td>
+                      <td className="whitespace-nowrap px-3 py-3 text-xs text-slate-500">{fmtDate(q.createdAt, "en-GB")}</td>
+                      <td className="px-3 py-3 font-medium text-slate-900">{q.company}{q.message && <div className="mt-1 max-w-[220px] text-xs font-normal text-slate-500">“{q.message}”</div>}</td>
+                      <td className="px-3 py-3 text-slate-600">{q.contact}<div className="text-xs text-slate-500">{q.email}</div><div className="whitespace-nowrap text-xs text-slate-500">{q.dial} {q.phone}</div></td>
+                      <td className="whitespace-nowrap px-3 py-3 text-xs text-slate-600"><span className="inline-flex items-center gap-1.5"><Flag c={COUNTRY_FLAG[q.country]} className="h-3 w-[18px]" />{COUNTRY_EN[q.country]}</span></td>
+                      <td className="px-3 py-3 text-slate-700">{q.productName}<div className="text-xs font-semibold text-slate-500">× {q.qty} licenses</div></td>
+                      <td className="whitespace-nowrap px-3 py-3"><div className="font-bold text-slate-900">{usdEN(q.estUsd)}</div><div className="text-[11px] font-semibold text-emerald-600">after {q.discountRate}% off</div></td>
+                      <td className="px-3 py-3">
+                        <select value={q.status} onChange={(e) => { const v = e.target.value; setQuotes((qs) => qs.map((x) => (x.id === q.id ? { ...x, status: v } : x))); }}
+                          className={cx("rounded-full border-0 px-2.5 py-1 text-xs font-semibold outline-none ring-1", q.status === "New" ? "bg-amber-50 text-amber-700 ring-amber-200" : q.status === "Won" ? "bg-emerald-50 text-emerald-700 ring-emerald-100" : q.status === "Lost" ? "bg-rose-50 text-rose-600 ring-rose-100" : "bg-indigo-50 text-indigo-700 ring-indigo-100")}>
+                          {["New", "Quoted", "Won", "Lost"].map((s) => <option key={s}>{s}</option>)}
+                        </select>
+                      </td>
+                      <td className="px-3 py-3">
+                        {delQ === q.id ? (
+                          <span className="flex items-center gap-1"><button onClick={() => { setQuotes((qs) => qs.filter((x) => x.id !== q.id)); setDelQ(null); toast("Quote deleted"); }} className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white">Delete</button><button onClick={() => setDelQ(null)} className="px-1.5 text-xs text-slate-500">Cancel</button></span>
+                        ) : (
+                          <button onClick={() => setDelQ(q.id)} aria-label="Delete quote" className="grid h-8 w-8 place-items-center rounded-lg border border-slate-200 text-slate-400 transition hover:border-rose-200 hover:text-rose-600"><Trash2 className="h-4 w-4" /></button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 5 — RATES & OFFERS */}
       {tab === "rates" && (
         <div className="p-5 sm:p-6">
           <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 sm:flex-row sm:items-center">
             <AlertCircle className="h-5 w-5 shrink-0" />
             <span className="flex-1">These are sample values. Product prices are stored in USD; exchange rates only change the approximate local price shown to shoppers. Tax is added by the customer's billing country. Changes save instantly.</span>
-            <button onClick={() => { setRatesRaw({ ...DEFAULT_RATES }); setTaxRaw({ ...DEFAULT_TAX }); toast("Rates reset to sample values"); }} className="shrink-0 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100">Reset to samples</button>
+            <button onClick={() => { setRatesRaw({ ...DEFAULT_RATES }); setTaxRaw({ ...DEFAULT_TAX }); setCorpRaw({ ...DEFAULT_CORP }); toast("Rates reset to sample values"); }} className="shrink-0 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100">Reset to samples</button>
           </div>
+          <section className="mb-6 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4">
+            <div className="flex items-center gap-2 font-semibold text-slate-900"><Building2 className="h-4 w-4 text-indigo-500" />Corporate bulk offer</div>
+            <p className="mt-1 text-xs text-slate-500">Shown on the storefront card and applied at checkout when “Company / office order” is ticked and the quantity reaches the minimum.</p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <Field label="Discount (%)"><input type="number" min="0" max="90" step="0.5" className={inputCls(false)} value={corpRaw.discount} onChange={(e) => setCorpRaw((c) => ({ ...c, discount: e.target.value }))} /></Field>
+              <Field label="Minimum licenses"><input type="number" min="1" step="1" className={inputCls(false)} value={corpRaw.minQty} onChange={(e) => setCorpRaw((c) => ({ ...c, minQty: e.target.value }))} /></Field>
+            </div>
+          </section>
           <div className="grid gap-6 lg:grid-cols-2">
             <section className="rounded-2xl border border-slate-200">
               <div className="flex items-center gap-2 border-b border-slate-100 px-4 py-3 font-semibold text-slate-900"><Coins className="h-4 w-4 text-indigo-500" />Exchange rates <span className="font-normal text-slate-400">· 1 USD =</span></div>
@@ -1921,7 +2053,167 @@ function AdminPanel({ products, setProducts, orders, setOrders, onClose, onLogou
           </div>
         </div>
       )}
+        </main>
       </div>
+    </div>
+  );
+}
+
+/* ===================== ROUTING: storefront vs admin "subdomain" =====================
+ * The admin dashboard is a separate page. It opens when:
+ *   • the host starts with "admin."  (e.g. admin.yourstore.com → add it as a domain in Vercel)
+ *   • the path is /admin            (e.g. yourstore.com/admin — see vercel.json rewrites)
+ *   • the hash is #admin            (works anywhere, e.g. inside the Claude artifact)
+ * NOTE: a real subdomain has its own localStorage. Connect Supabase (see header) so the
+ * admin subdomain and the storefront share products, orders and quotes.
+ * ==================================================================================== */
+const getRoute = () => {
+  try {
+    const p = location.pathname.replace(/\/+$/, "");
+    return location.hostname.startsWith("admin.") || p.endsWith("/admin") || location.hash === "#admin" ? "admin" : "store";
+  } catch { return "store"; }
+};
+const adminAddress = () => {
+  try {
+    if (location.hostname.startsWith("admin.")) return location.hostname;
+    if (/\/admin\/?$/.test(location.pathname)) return location.host + "/admin";
+    return "#admin";
+  } catch { return "admin"; }
+};
+
+/* ----------------------- Corporate bulk-offer card (hero) ----------------------- */
+function CorporateCard({ onQuote }) {
+  const { t, corp } = useT();
+  return (
+    <div className="relative flex h-full min-w-0 flex-col overflow-hidden rounded-3xl bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-600 p-5 text-white shadow-2xl shadow-indigo-900/20">
+      <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-white/10" />
+      <div className="pointer-events-none absolute -bottom-16 -left-10 h-44 w-44 rounded-full bg-black/10" />
+      <div className="relative flex items-start justify-between gap-3">
+        <span className="inline-flex min-w-0 items-center gap-1.5 rounded-xl bg-white/15 px-2.5 py-1 text-[11px] font-semibold leading-tight ring-1 ring-white/25"><Building2 className="h-3.5 w-3.5 shrink-0" /><span>{t("corpTag")}</span></span>
+        <span className="shrink-0 rounded-xl bg-amber-300 px-2.5 py-1.5 font-display text-lg font-extrabold leading-none text-slate-900 shadow-lg">{t("corpOff", { n: corp.discount })}</span>
+      </div>
+      <h3 className="relative mt-3 font-display text-xl font-extrabold leading-tight">{t("corpTitle")}</h3>
+      <p className="relative mt-1 text-sm text-white/85">{t("corpSub", { q: corp.minQty })}</p>
+      <ul className="relative mt-3 space-y-1.5 text-sm">
+        {[t("corpB1"), t("corpB2"), t("corpB3")].map((x) => (
+          <li key={x} className="flex items-start gap-2"><span className="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full bg-white/20"><Check className="h-2.5 w-2.5" strokeWidth={3} /></span>{x}</li>
+        ))}
+      </ul>
+      <div className="relative mt-auto pt-4">
+        <button onClick={onQuote} className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-2.5 text-sm font-bold text-indigo-700 shadow-lg transition hover:bg-indigo-50 active:scale-[.98]"><Mail className="h-4 w-4" />{t("corpQuote")}</button>
+        <p className="mt-2 text-center text-[11px] text-white/75">{t("corpHint")}</p>
+      </div>
+    </div>
+  );
+}
+
+/* ----------------------- Corporate bulk-quote request form ----------------------- */
+function QuoteModal({ products, onClose, onSubmit }) {
+  const { t, lang, locale, usd, conv, cur, corp } = useT();
+  const first = products.find((p) => p.inStock) || products[0];
+  const [f, setF] = useState(() => ({ company: "", contact: "", email: "", country: LANG_COUNTRY[lang] || "US", phone: "", productId: first ? first.id : "", qty: String(Math.max(corp.minQty, 10)), message: "" }));
+  const [touched, setTouched] = useState({});
+  const [done, setDone] = useState(null);
+  const C = COUNTRIES[f.country] || COUNTRIES.US;
+  const product = products.find((p) => p.id === f.productId) || first;
+  const qty = Math.max(0, Math.round(+f.qty || 0));
+  const est = product ? r2(product.price * qty * (1 - corp.discount / 100)) : 0;
+  const e = {};
+  if (f.company.trim().length < 2) e.company = t("eRequired");
+  if (f.contact.trim().length < 3) e.contact = t("eName");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(f.email.trim())) e.email = t("eEmail");
+  if (!C.phone.test(normPhone(f.phone))) e.phone = t("eMobile", { ex: C.phEx });
+  if (qty < corp.minQty) e.qty = t("qMin", { q: corp.minQty });
+  const err = (k) => touched[k] && e[k];
+  const set = (k) => (ev) => { const v = ev.target.value; setF((x) => ({ ...x, [k]: k === "phone" ? v.replace(/\D/g, "").slice(0, 12) : v })); };
+  const blur = (k) => () => setTouched((x) => ({ ...x, [k]: true }));
+  const countryOpts = useMemo(() => Object.keys(COUNTRIES).map((k) => [k, regionName(k, locale)]).sort((a, b) => a[1].localeCompare(b[1], locale)), [locale]);
+  const submit = (ev) => {
+    ev.preventDefault();
+    if (Object.keys(e).length) { setTouched({ company: 1, contact: 1, email: 1, phone: 1, qty: 1 }); return; }
+    const q = {
+      id: "Q-" + newOrderId().slice(3), createdAt: new Date().toISOString(), company: f.company.trim(), contact: f.contact.trim(), email: f.email.trim(),
+      country: f.country, dial: C.dial, phone: normPhone(f.phone), productId: product ? product.id : "", productName: product ? product.name : "",
+      qty, discountRate: corp.discount, estUsd: est, message: f.message.trim(), status: "New",
+    };
+    // PRODUCTION: await supabase.from("quotes").insert(q) and email your sales team.
+    onSubmit(q); setDone(q);
+  };
+  return (
+    <Modal open onClose={onClose}>
+      <div className="relative overflow-hidden bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-600 px-5 py-5 text-white sm:px-6">
+        <div className="pointer-events-none absolute -right-8 -top-12 h-36 w-36 rounded-full bg-white/10" />
+        <button onClick={onClose} aria-label="Close" className="absolute end-3 top-3 grid h-9 w-9 place-items-center rounded-xl text-white/80 transition hover:bg-white/10 hover:text-white"><X className="h-5 w-5" /></button>
+        <span className="relative inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-semibold ring-1 ring-white/25"><Building2 className="h-3.5 w-3.5" />{t("corpTag")} · {t("corpOff", { n: corp.discount })}</span>
+        <h2 className="relative mt-2 pe-8 font-display text-2xl font-extrabold leading-tight">{t("qTitle")}</h2>
+        <p className="relative mt-1 text-sm text-white/85">{t("qSub")}</p>
+      </div>
+      {done ? (
+        <div className="p-6 text-center sm:p-8">
+          <div className="sv-pop mx-auto grid h-14 w-14 place-items-center rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 text-white shadow-xl shadow-emerald-500/40"><Check className="h-7 w-7" strokeWidth={3} /></div>
+          <h3 className="mt-4 font-display text-xl font-extrabold text-slate-900">{t("qThanks")}</h3>
+          <p className="mt-1 text-sm text-slate-500">{fill(t("qThanksSub"), { email: <b className="text-slate-700"><bdi>{done.email}</bdi></b> })}</p>
+          <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-indigo-100 bg-indigo-50 px-3.5 py-1.5 font-mono text-sm font-bold text-indigo-700">{done.id}</div>
+          <button onClick={onClose} className="mt-5 block w-full rounded-xl border border-slate-200 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">{t("contShop")}</button>
+        </div>
+      ) : (
+        <form onSubmit={submit} noValidate className="grid gap-4 p-5 sm:grid-cols-2 sm:p-6">
+          <div className="sm:col-span-2"><Field label={t("fCompany")} icon={Building2} error={err("company")}><input className={inputCls(err("company"))} value={f.company} onChange={set("company")} onBlur={blur("company")} autoComplete="organization" /></Field></div>
+          <Field label={t("qContact")} icon={User} error={err("contact")}><input className={inputCls(err("contact"))} value={f.contact} onChange={set("contact")} onBlur={blur("contact")} autoComplete="name" /></Field>
+          <Field label={t("fEmail")} icon={Mail} error={err("email")}><input dir="ltr" type="email" className={inputCls(err("email"))} value={f.email} onChange={set("email")} onBlur={blur("email")} placeholder="it@company.com" autoComplete="email" /></Field>
+          <Field label={t("fCountry")} icon={Globe}>
+            <div className="relative">
+              <Flag c={COUNTRY_FLAG[f.country]} className="pointer-events-none absolute start-3 top-1/2 h-4 w-6 -translate-y-1/2" />
+              <select className={cx(inputCls(false), "ps-11")} value={f.country} onChange={set("country")}>{countryOpts.map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select>
+            </div>
+          </Field>
+          <Field label={t("fMobile")} icon={Phone} error={err("phone")}>
+            <div className="flex" dir="ltr"><span className="flex items-center gap-1.5 rounded-l-xl border border-r-0 border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-500">{C.dial}</span>
+              <input inputMode="tel" className={cx(inputCls(err("phone")), "rounded-l-none")} value={f.phone} onChange={set("phone")} onBlur={blur("phone")} placeholder={C.phEx} autoComplete="tel-national" /></div>
+          </Field>
+          <Field label={t("qProduct")} icon={Package}>
+            <select className={inputCls(false)} value={f.productId} onChange={set("productId")}>{products.map((p) => <option key={p.id} value={p.id}>{p.name} — {usd(p.price)}</option>)}</select>
+          </Field>
+          <Field label={t("qQty")} error={err("qty")}>
+            <input type="number" inputMode="numeric" min={corp.minQty} step="1" className={inputCls(err("qty"))} value={f.qty} onChange={set("qty")} onBlur={blur("qty")} />
+          </Field>
+          <div className="sm:col-span-2"><Field label={t("qMsg")} required={false}><textarea rows={3} className={inputCls(false)} value={f.message} onChange={set("message")} /></Field></div>
+          {product && qty >= corp.minQty && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800 sm:col-span-2">
+              <span>{t("qEst", { n: corp.discount })} · {qty} × {product.brand}</span>
+              <span className="font-bold"><bdi className="tabular-nums">{usd(est)}</bdi>{cur !== "USD" && <span className="ms-2 text-xs font-semibold text-emerald-700"><bdi>≈ {conv(est)}</bdi></span>}</span>
+            </div>
+          )}
+          <button type="submit" className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 py-3.5 text-[15px] font-semibold text-white shadow-lg shadow-indigo-500/30 transition hover:brightness-110 active:scale-[.99] sm:col-span-2"><Mail className="h-4 w-4" />{t("qSend")}</button>
+        </form>
+      )}
     </Modal>
+  );
+}
+
+/* ----------------------- Admin login page (separate screen) ----------------------- */
+function AdminLogin({ onOk, onBack }) {
+  const [pin, setPin] = useState("");
+  const [bad, setBad] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => { ref.current && ref.current.focus(); }, []);
+  const submit = (e) => { e.preventDefault(); if (pin === ADMIN_PIN) onOk(); else { setBad(true); setPin(""); } };
+  return (
+    <div dir="ltr" lang="en" className="relative grid min-h-screen place-items-center overflow-hidden bg-slate-950 px-4 py-10 text-white">
+      <div className="pointer-events-none absolute -top-40 left-1/2 h-[480px] w-[720px] max-w-[150vw] -translate-x-1/2 rounded-full bg-indigo-600/30 blur-3xl" />
+      <div className="pointer-events-none absolute bottom-0 right-0 h-64 w-64 rounded-full bg-fuchsia-600/20 blur-3xl" />
+      <form onSubmit={submit} className="relative w-full max-w-sm rounded-3xl border border-white/10 bg-white/5 p-7 text-center shadow-2xl backdrop-blur-xl">
+        <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 shadow-lg shadow-indigo-500/40"><Lock className="h-6 w-6" /></div>
+        <div className="mt-4 font-display text-xl font-bold">ShieldVault <span className="text-indigo-300">Admin</span></div>
+        <div className="mt-0.5 font-mono text-xs text-slate-400">{adminAddress()}</div>
+        <p className="mt-5 text-sm text-slate-300">Enter your 4-digit admin PIN</p>
+        <input ref={ref} value={pin} onChange={(e) => { setPin(e.target.value.replace(/\D/g, "").slice(0, 4)); setBad(false); }} inputMode="numeric" type="password" aria-label="Admin PIN"
+          className={cx("mx-auto mt-3 block w-44 rounded-2xl border bg-white/5 py-3 text-center font-mono text-2xl tracking-[0.6em] text-white outline-none transition focus:ring-4", bad ? "sv-shake border-rose-400 ring-rose-500/30" : "border-white/15 focus:border-indigo-400 focus:ring-indigo-500/30")} placeholder="••••" />
+        {bad && <p className="mt-2 text-sm text-rose-400">Incorrect PIN, try again</p>}
+        <button type="submit" disabled={pin.length < 4} className="mt-5 w-full rounded-xl bg-indigo-600 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-500 disabled:opacity-40">Unlock Admin</button>
+        <p className="mt-3 text-xs text-slate-500">Demo PIN: 1234</p>
+        <button type="button" onClick={onBack} className="mt-4 inline-flex items-center gap-1.5 text-xs text-slate-400 transition hover:text-white"><ArrowLeft className="h-3.5 w-3.5" />Back to store</button>
+      </form>
+    </div>
   );
 }

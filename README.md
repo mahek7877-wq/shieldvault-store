@@ -1,5 +1,7 @@
 # ShieldVault Store
 
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fmahek7877-wq%2Fshieldvault-store&project-name=shieldvault-store&repository-name=shieldvault-store)
+
 An international e-commerce storefront for genuine antivirus licenses, built with React, Tailwind CSS and lucide-react icons.
 
 > Demo project: payments are simulated and no money is charged. Prices, exchange rates and tax rates are sample values that you set in the Admin Panel.
@@ -27,6 +29,14 @@ npm install
 npm run dev      # http://localhost:5173
 npm run build    # production build in dist/
 ```
+
+## Deploy on Vercel
+
+1. Open [vercel.com/new](https://vercel.com/new) and import `mahek7877-wq/shieldvault-store`.
+2. Vercel detects **Vite**. Keep the defaults:
+   - Build command: `npm run build`
+   - Output directory: `dist`
+3. Click **Deploy**. Every later push to `main` redeploys automatically.
 
 ## Single-file version
 

@@ -54,11 +54,12 @@ import {
   Mail, MessageCircle, Zap, Star, Package, Pencil, Trash2, Upload, LayoutDashboard,
   ClipboardList, PlusCircle, LogOut, ArrowLeft, ArrowRight, BadgeCheck, Monitor,
   Clock, Sparkles, KeyRound, Copy, MapPin, User, Phone, AlertCircle, QrCode,
-  Headphones, RefreshCw, Globe, ChevronDown, Coins, Percent, Users,
+  Headphones, RefreshCw, Globe, ChevronDown, Coins, Percent, Users, Wallet,
 } from "lucide-react";
+import { createClient } from "@supabase/supabase-js";
 
 /* ----------------------------- CONFIG ------------------------------ */
-const ADMIN_PIN = "1234"; // PRODUCTION: replace with Supabase Auth (email/OTP login) — never ship a hard-coded PIN.
+const ADMIN_PIN = "1234"; // DEMO mode only. In LIVE mode admins sign in with Supabase email + password.
 const LS_PRODUCTS = "shieldvault_products_v2"; // v2 = prices in USD
 const LS_ORDERS = "shieldvault_orders_v1";
 const LS_RATES = "shieldvault_fx_v1";
@@ -66,6 +67,7 @@ const LS_TAX = "shieldvault_tax_v1";
 const LS_CUR = "shieldvault_currency_v1";
 const LS_QUOTES = "shieldvault_quotes_v1";
 const LS_CORP = "shieldvault_corp_v1";
+const LS_PAY = "shieldvault_pay_v1";
 const DEFAULT_CORP = { discount: 15, minQty: 5 }; // corporate bulk offer: % off when a company buys at least minQty licenses
 
 const STATES = ["Andhra Pradesh","Arunachal Pradesh","Assam","Bihar","Chhattisgarh","Goa","Gujarat","Haryana","Himachal Pradesh","Jharkhand","Karnataka","Kerala","Madhya Pradesh","Maharashtra","Manipur","Meghalaya","Mizoram","Nagaland","Odisha","Punjab","Rajasthan","Sikkim","Tamil Nadu","Telangana","Tripura","Uttar Pradesh","Uttarakhand","West Bengal","Andaman & Nicobar","Chandigarh","Dadra & Nagar Haveli and Daman & Diu","Delhi","Jammu & Kashmir","Ladakh","Lakshadweep","Puducherry"];
@@ -145,6 +147,119 @@ async function offerFile(filename, data, mime) {
   try { await navigator.clipboard.writeText(data); return "copied"; } catch { return "tried"; }
 }
 
+
+/* ===================== LIVE MODE: Supabase + Razorpay =====================
+ * When VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY are set (Vercel → Settings →
+ * Environment Variables), the store runs LIVE:
+ *   • products, settings, orders and quotes are stored in Supabase (see supabase/schema.sql)
+ *   • admins sign in with email + password (Supabase Auth); only users listed in
+ *     the "admins" table get in
+ *   • payments go through Razorpay Checkout via the /api functions
+ * Without those variables it runs as a DEMO (localStorage + simulated payment).
+ * ========================================================================== */
+const ENV = (() => { try { return import.meta.env || {}; } catch { return {}; } })();
+const SUPA_URL = ENV.VITE_SUPABASE_URL || "";
+const SUPA_ANON = ENV.VITE_SUPABASE_ANON_KEY || "";
+const API_BASE = ENV.VITE_API_BASE || "";
+const LIVE = Boolean(SUPA_URL && SUPA_ANON);
+const supabase = LIVE ? createClient(SUPA_URL, SUPA_ANON) : null;
+
+const DEFAULT_PAY = { chargeCurrencies: ["USD", "EUR", "GBP", "AED"] };
+const CHARGEABLE = ["USD", "EUR", "GBP", "AED", "CNY"]; // currencies Razorpay presents to international buyers
+/* India pays in INR (UPI, RuPay, net banking). Everyone else pays in their chosen
+   currency if it is enabled in Admin → Rates & Offers, otherwise in USD. */
+const chargeCurrencyFor = (country, displayCur, list) => {
+  if (country === "IN") return "INR";
+  const allowed = (list || ["USD"]).filter((c) => CHARGEABLE.includes(c));
+  return allowed.includes(displayCur) ? displayCur : "USD";
+};
+const toCharge = (a, rate) => {
+  const subtotal = r2(a.subtotal * rate), discount = r2(a.discount * rate), tax = r2(a.tax * rate);
+  return { subtotal, discount, tax, total: r2(subtotal - discount + tax) };
+};
+
+const db = {
+  async list(table, cols) {
+    const { data, error } = await supabase.from(table).select(cols).order("created_at", { ascending: false }).limit(2000);
+    if (error) throw error;
+    return data.map((r) => ({ ...r.data, id: r.id, ...(r.status ? { status: r.status } : {}) }));
+  },
+  products() { return db.list("products", "id,data"); },
+  orders() { return db.list("orders", "id,status,data"); },
+  quotes() { return db.list("quotes", "id,status,data"); },
+  async settings() {
+    const { data, error } = await supabase.from("settings").select("data").eq("id", 1).maybeSingle();
+    if (error) throw error;
+    return data ? data.data : null;
+  },
+  async saveSettings(data) {
+    const { error } = await supabase.from("settings").upsert({ id: 1, data, updated_at: new Date().toISOString() });
+    if (error) throw error;
+  },
+  async addQuote(q) {
+    const { error } = await supabase.from("quotes").insert({ id: q.id, status: "New", data: q });
+    if (error) throw error;
+  },
+  async isAdmin(uid) {
+    const { data } = await supabase.from("admins").select("user_id").eq("user_id", uid).maybeSingle();
+    return Boolean(data);
+  },
+};
+
+async function api(path, body) {
+  const r = await fetch(API_BASE + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
+  return j;
+}
+const loadRazorpay = () => new Promise((resolve, reject) => {
+  if (window.Razorpay) return resolve(window.Razorpay);
+  const s = document.createElement("script");
+  s.src = "https://checkout.razorpay.com/v1/checkout.js";
+  s.onload = () => (window.Razorpay ? resolve(window.Razorpay) : reject(new Error("Razorpay did not load")));
+  s.onerror = () => reject(new Error("Could not load Razorpay Checkout. Check your connection."));
+  document.head.appendChild(s);
+});
+
+/* Keeps a state array in step with a Supabase table: when an admin edits the list,
+   changed rows are written and removed rows deleted. mark(list) records data that
+   came FROM the database so it is not written back. */
+function useRemoteSync({ enabled, table, items, toRow, mode = "upsert", onError }) {
+  const last = useRef(null);
+  useEffect(() => {
+    if (!LIVE || !enabled || last.current === null) return;
+    const prevArr = last.current;
+    last.current = items;
+    if (prevArr === items) return;
+    const prev = new Map(prevArr.map((x) => [x.id, x]));
+    const ids = new Set(items.map((x) => x.id));
+    const changed = items.filter((x) => prev.get(x.id) !== x);
+    const removed = prevArr.filter((x) => !ids.has(x.id)).map((x) => x.id);
+    (async () => {
+      try {
+        if (changed.length) {
+          if (mode === "update") {
+            for (const x of changed) { const { error } = await supabase.from(table).update(toRow(x)).eq("id", x.id); if (error) throw error; }
+          } else {
+            const { error } = await supabase.from(table).upsert(changed.map(toRow)); if (error) throw error;
+          }
+        }
+        if (removed.length) { const { error } = await supabase.from(table).delete().in("id", removed); if (error) throw error; }
+      } catch (e) { onError && onError(e); }
+    })();
+  }, [items, enabled]);
+  return { mark: (list) => { last.current = list; } };
+}
+
+/* Card-network style badges for the payment screen (text only, no logos) */
+function MethodBadges({ india, className }) {
+  const list = india ? ["UPI", "RuPay", "VISA", "Mastercard", "NetBanking"] : ["VISA", "Mastercard", "AMEX", "PayPal", "Apple Pay", "Google Pay"];
+  return (
+    <div className={cx("flex flex-wrap gap-1.5", className)}>
+      {list.map((b) => <span key={b} className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-extrabold tracking-wide text-slate-600 shadow-sm">{b}</span>)}
+    </div>
+  );
+}
 /* ============================ I18N ============================
  * 12 languages with country flags. Add a language: add an entry to LANGS,
  * a flag in FLAG_ART (if new) and a dictionary in DICT (missing keys fall back to English).
@@ -202,6 +317,7 @@ const DICT = {
     adminAccess: "Admin access", enterPin: "Enter your 4-digit admin PIN", wrongPin: "Incorrect PIN, try again", unlock: "Unlock Admin Panel", demoPin: "Demo PIN: 1234",
     badge: "Authorised reseller keys · Worldwide delivery", f3t: "Tax invoice", f3d: "Local VAT / GST is shown at checkout, with a downloadable receipt.", plusTax: "+ tax", tax: "Tax ({r}%)", totalIncl: "Total (incl. tax)", currency: "Currency", convert: "Convert", approxNote: "Approximate amount · sample exchange rates", chargedUsd: "You are charged in USD; the local amount is approximate.", fCountry: "Country", aState: "State", aProvince: "Province", aPrefecture: "Prefecture", aRegion: "Region", aEmirate: "Emirate", aCounty: "County", pZip: "ZIP code", pPostal: "Postal code", pPostcode: "Postcode", pCep: "CEP", optional: "optional", eRequired: "This field is required", ePostal: "Invalid format, e.g. {ex}", eMobile: "Enter a valid mobile number, e.g. {ex}", upiIndia: "UPI and Net Banking are available for addresses in India.",
     corpTag: "For companies & offices", corpTitle: "Corporate bulk orders", corpOff: "{n}% OFF", corpSub: "On {q}+ licenses for companies, schools and offices", corpB1: "Company tax invoice (GST / VAT)", corpB2: "One order covers all your PCs", corpB3: "Priority setup support", corpQuote: "Get a bulk quote", corpHint: "Or tick “Company order” at checkout", coToggle: "Company / office order", coToggleSub: "{n}% off on {q}+ licenses", fCompany: "Company name", fTaxId: "Company tax ID (GSTIN / VAT)", coDiscount: "Corporate discount ({n}%)", coUnlock: "Add {k} more licenses to get {n}% off", qTitle: "Request a bulk quote", qSub: "Tell us what you need. Our corporate team replies within 24 hours.", qContact: "Contact person", qProduct: "Product", qQty: "Number of licenses", qMsg: "Message (optional)", qSend: "Send request", qThanks: "Request received!", qThanksSub: "We will email a quote to {email} within 24 hours.", qEst: "Estimated total after {n}% off", qMin: "Minimum {q} licenses", rCompany: "Company",
+    secureCheckout: "Secure checkout", weAccept: "We accept", tabWallet: "Apple Pay / Google Pay", payPaypalBtn: "Continue with PayPal", paypalNote: "You will approve the payment in a PayPal window.", walletNote: "Pay with a card saved in Apple Pay or Google Pay.", ps3ds: "3-D Secure check with your bank…", chargedIn: "You will be charged {a} in {c}.", securedBy: "Secured by Razorpay · PCI DSS · 3-D Secure",
   },
   hi: {
     all: "सभी", onePc: "1 पीसी", multi: "मल्टी-डिवाइस", total: "टोटल सिक्योरिटी", allProducts: "सभी प्रोडक्ट",
@@ -236,6 +352,7 @@ const DICT = {
     adminAccess: "एडमिन एक्सेस", enterPin: "अपना 4 अंकों का एडमिन PIN डालें", wrongPin: "गलत PIN, फिर से कोशिश करें", unlock: "एडमिन पैनल खोलें", demoPin: "डेमो PIN: 1234",
     badge: "अधिकृत रीसेलर कीज़ · दुनिया भर में डिलीवरी", f3t: "टैक्स बिल", f3d: "चेकआउट पर स्थानीय VAT / GST दिखाया जाता है, डाउनलोड करने योग्य रसीद के साथ।", plusTax: "+ टैक्स", tax: "टैक्स ({r}%)", totalIncl: "कुल (टैक्स सहित)", currency: "मुद्रा", convert: "बदलें", approxNote: "अनुमानित राशि · सैंपल विनिमय दरें", chargedUsd: "भुगतान USD में होगा; स्थानीय राशि अनुमानित है।", fCountry: "देश", aState: "राज्य", aProvince: "प्रांत", aPrefecture: "प्रीफ़ेक्चर", aRegion: "क्षेत्र", aEmirate: "अमीरात", aCounty: "काउंटी", pZip: "ZIP कोड", pPostal: "पोस्टल कोड", pPostcode: "पोस्टकोड", pCep: "CEP", optional: "वैकल्पिक", eRequired: "यह फ़ील्ड ज़रूरी है", ePostal: "गलत फ़ॉर्मेट, उदाहरण: {ex}", eMobile: "सही मोबाइल नंबर डालें, जैसे {ex}", upiIndia: "UPI और नेट बैंकिंग केवल भारत के पते के लिए उपलब्ध हैं।",
     corpTag: "कंपनियों और ऑफ़िस के लिए", corpTitle: "कॉर्पोरेट बल्क ऑर्डर", corpOff: "{n}% छूट", corpSub: "कंपनियों, स्कूलों और ऑफ़िस के लिए {q}+ लाइसेंस पर", corpB1: "कंपनी के नाम टैक्स बिल (GST / VAT)", corpB2: "एक ही ऑर्डर में सारे PC", corpB3: "प्राथमिकता वाली सेटअप सहायता", corpQuote: "बल्क कोटेशन माँगें", corpHint: "या चेकआउट पर “कंपनी ऑर्डर” चुनें", coToggle: "कंपनी / ऑफ़िस ऑर्डर", coToggleSub: "{q}+ लाइसेंस पर {n}% छूट", fCompany: "कंपनी का नाम", fTaxId: "कंपनी टैक्स ID (GSTIN / VAT)", coDiscount: "कॉर्पोरेट छूट ({n}%)", coUnlock: "{n}% छूट के लिए {k} और लाइसेंस जोड़ें", qTitle: "बल्क कोटेशन माँगें", qSub: "बताइए आपको क्या चाहिए। हमारी कॉर्पोरेट टीम 24 घंटे में जवाब देगी।", qContact: "संपर्क व्यक्ति", qProduct: "प्रोडक्ट", qQty: "लाइसेंस की संख्या", qMsg: "संदेश (वैकल्पिक)", qSend: "अनुरोध भेजें", qThanks: "अनुरोध मिल गया!", qThanksSub: "हम 24 घंटे में {email} पर कोटेशन भेजेंगे।", qEst: "{n}% छूट के बाद अनुमानित कुल", qMin: "कम से कम {q} लाइसेंस", rCompany: "कंपनी",
+    secureCheckout: "सुरक्षित चेकआउट", weAccept: "हम स्वीकार करते हैं", tabWallet: "Apple Pay / Google Pay", payPaypalBtn: "PayPal से आगे बढ़ें", paypalNote: "आप PayPal विंडो में भुगतान की मंज़ूरी देंगे।", walletNote: "Apple Pay या Google Pay में सेव कार्ड से भुगतान करें।", ps3ds: "आपके बैंक से 3-D Secure जाँच…", chargedIn: "आपसे {c} में {a} लिया जाएगा।", securedBy: "Razorpay द्वारा सुरक्षित · PCI DSS · 3-D Secure",
   },
   mr: {
     all: "सर्व", onePc: "1 पीसी", multi: "मल्टी-डिव्हाइस", total: "टोटल सिक्युरिटी", allProducts: "सर्व उत्पादने",
@@ -270,6 +387,7 @@ const DICT = {
     adminAccess: "ॲडमिन प्रवेश", enterPin: "तुमचा 4 अंकी ॲडमिन PIN टाका", wrongPin: "चुकीचा PIN, पुन्हा प्रयत्न करा", unlock: "ॲडमिन पॅनेल उघडा", demoPin: "डेमो PIN: 1234",
     badge: "अधिकृत रीसेलर कीज · जगभर डिलिव्हरी", f3t: "टॅक्स बिल", f3d: "चेकआउटवेळी स्थानिक VAT / GST दाखवला जातो, डाउनलोड करता येणाऱ्या पावतीसह.", plusTax: "+ टॅक्स", tax: "टॅक्स ({r}%)", totalIncl: "एकूण (टॅक्ससह)", currency: "चलन", convert: "बदला", approxNote: "अंदाजे रक्कम · नमुना विनिमय दर", chargedUsd: "पेमेंट USD मध्ये होईल; स्थानिक रक्कम अंदाजे आहे.", fCountry: "देश", aState: "राज्य", aProvince: "प्रांत", aPrefecture: "प्रीफेक्चर", aRegion: "प्रदेश", aEmirate: "अमिरात", aCounty: "काउंटी", pZip: "ZIP कोड", pPostal: "पोस्टल कोड", pPostcode: "पोस्टकोड", pCep: "CEP", optional: "ऐच्छिक", eRequired: "हे फील्ड आवश्यक आहे", ePostal: "चुकीचा फॉरमॅट, उदा. {ex}", eMobile: "योग्य मोबाईल नंबर टाका, उदा. {ex}", upiIndia: "UPI आणि नेट बँकिंग फक्त भारतातील पत्त्यांसाठी उपलब्ध आहे.",
     corpTag: "कंपन्या आणि ऑफिससाठी", corpTitle: "कॉर्पोरेट बल्क ऑर्डर", corpOff: "{n}% सूट", corpSub: "कंपन्या, शाळा आणि ऑफिससाठी {q}+ लायसन्सवर", corpB1: "कंपनीच्या नावे टॅक्स बिल (GST / VAT)", corpB2: "एकाच ऑर्डरमध्ये सर्व PC", corpB3: "प्राधान्याने सेटअप सहाय्य", corpQuote: "बल्क कोटेशन मागवा", corpHint: "किंवा चेकआउटला “कंपनी ऑर्डर” निवडा", coToggle: "कंपनी / ऑफिस ऑर्डर", coToggleSub: "{q}+ लायसन्सवर {n}% सूट", fCompany: "कंपनीचे नाव", fTaxId: "कंपनी टॅक्स ID (GSTIN / VAT)", coDiscount: "कॉर्पोरेट सूट ({n}%)", coUnlock: "{n}% सूटसाठी आणखी {k} लायसन्स जोडा", qTitle: "बल्क कोटेशन मागवा", qSub: "तुम्हाला काय हवे ते सांगा. आमची कॉर्पोरेट टीम 24 तासांत उत्तर देईल.", qContact: "संपर्क व्यक्ती", qProduct: "उत्पादन", qQty: "लायसन्सची संख्या", qMsg: "संदेश (ऐच्छिक)", qSend: "विनंती पाठवा", qThanks: "विनंती मिळाली!", qThanksSub: "आम्ही 24 तासांत {email} वर कोटेशन पाठवू.", qEst: "{n}% सूटनंतर अंदाजे एकूण", qMin: "किमान {q} लायसन्स", rCompany: "कंपनी",
+    secureCheckout: "सुरक्षित चेकआउट", weAccept: "आम्ही स्वीकारतो", tabWallet: "Apple Pay / Google Pay", payPaypalBtn: "PayPal ने पुढे जा", paypalNote: "तुम्ही PayPal विंडोमध्ये पेमेंट मंजूर कराल.", walletNote: "Apple Pay किंवा Google Pay मध्ये सेव्ह कार्डने पेमेंट करा.", ps3ds: "तुमच्या बँकेकडून 3-D Secure तपासणी…", chargedIn: "तुमच्याकडून {c} मध्ये {a} घेतले जातील.", securedBy: "Razorpay द्वारे सुरक्षित · PCI DSS · 3-D Secure",
   },
   ar: {
     all: "الكل", onePc: "جهاز واحد", multi: "أجهزة متعددة", total: "الحماية الشاملة", allProducts: "كل المنتجات",
@@ -304,6 +422,7 @@ const DICT = {
     adminAccess: "دخول الإدارة", enterPin: "أدخل رمز PIN للإدارة من 4 أرقام", wrongPin: "رمز PIN غير صحيح، حاول مجددًا", unlock: "فتح لوحة الإدارة", demoPin: "رمز PIN التجريبي: 1234",
     badge: "مفاتيح من موزّع معتمد · توصيل لجميع أنحاء العالم", f3t: "فاتورة ضريبية", f3d: "تظهر ضريبة القيمة المضافة المحلية عند الدفع، مع إيصال قابل للتنزيل.", plusTax: "+ الضريبة", tax: "الضريبة ({r}%)", currency: "العملة", convert: "تحويل", approxNote: "مبلغ تقريبي · أسعار صرف تجريبية", chargedUsd: "يتم الخصم بالدولار الأمريكي؛ المبلغ المحلي تقريبي.", fCountry: "الدولة", aState: "الولاية", aProvince: "المقاطعة", aPrefecture: "المحافظة", aRegion: "المنطقة", aEmirate: "الإمارة", aCounty: "المقاطعة", pZip: "الرمز البريدي (ZIP)", pPostal: "الرمز البريدي", pPostcode: "الرمز البريدي", pCep: "CEP", optional: "اختياري", eRequired: "هذا الحقل مطلوب", ePostal: "صيغة غير صحيحة، مثال: {ex}", eMobile: "أدخل رقم جوال صحيحًا، مثل {ex}", upiIndia: "UPI والخدمات المصرفية عبر الإنترنت متاحة للعناوين في الهند فقط.",
     corpTag: "للشركات والمكاتب", corpTitle: "طلبات الشركات بالجملة", corpOff: "خصم {n}%", corpSub: "على {q}+ تراخيص للشركات والمدارس والمكاتب", corpB1: "فاتورة ضريبية باسم الشركة", corpB2: "طلب واحد لكل أجهزتك", corpB3: "دعم إعداد بأولوية", corpQuote: "اطلب عرض سعر بالجملة", corpHint: "أو اختر “طلب شركة” عند الدفع", coToggle: "طلب شركة / مكتب", coToggleSub: "خصم {n}% على {q}+ تراخيص", fCompany: "اسم الشركة", fTaxId: "الرقم الضريبي للشركة", coDiscount: "خصم الشركات ({n}%)", coUnlock: "أضف {k} تراخيص أخرى للحصول على خصم {n}%", qTitle: "طلب عرض سعر بالجملة", qSub: "أخبرنا بما تحتاجه. يرد فريق الشركات خلال 24 ساعة.", qContact: "الشخص المسؤول", qProduct: "المنتج", qQty: "عدد التراخيص", qMsg: "رسالة (اختياري)", qSend: "إرسال الطلب", qThanks: "تم استلام الطلب!", qThanksSub: "سنرسل عرض السعر إلى {email} خلال 24 ساعة.", qEst: "الإجمالي التقديري بعد خصم {n}%", qMin: "الحد الأدنى {q} تراخيص", rCompany: "الشركة",
+    secureCheckout: "دفع آمن", weAccept: "نقبل", tabWallet: "Apple Pay / Google Pay", payPaypalBtn: "المتابعة عبر PayPal", paypalNote: "ستوافق على الدفع في نافذة PayPal.", walletNote: "ادفع ببطاقة محفوظة في Apple Pay أو Google Pay.", ps3ds: "تحقق 3-D Secure مع بنكك…", chargedIn: "سيتم خصم {a} بعملة {c}.", securedBy: "محمي بواسطة Razorpay · PCI DSS · 3-D Secure",
   },
   zh: {
     all: "全部", onePc: "1 台电脑", multi: "多设备", total: "全面安全", allProducts: "全部产品",
@@ -338,6 +457,7 @@ const DICT = {
     adminAccess: "管理员登录", enterPin: "请输入 4 位管理员 PIN", wrongPin: "PIN 错误，请重试", unlock: "进入管理后台", demoPin: "演示 PIN：1234",
     badge: "授权经销商密钥 · 全球交付", f3t: "税务发票", f3d: "结账时显示当地增值税 / GST，并提供可下载收据。", plusTax: "+ 税", tax: "税费 ({r}%)", currency: "货币", convert: "换算", approxNote: "约合金额 · 示例汇率", chargedUsd: "以美元扣款；当地货币金额仅供参考。", fCountry: "国家/地区", aState: "州", aProvince: "省份", aPrefecture: "都道府县", aRegion: "地区", aEmirate: "酋长国", aCounty: "郡", pZip: "ZIP 邮编", pPostal: "邮政编码", pPostcode: "邮编", pCep: "CEP 邮编", optional: "选填", eRequired: "此项为必填", ePostal: "格式不正确，例如 {ex}", eMobile: "请输入有效手机号，例如 {ex}", upiIndia: "UPI 和网上银行仅适用于印度地址。",
     corpTag: "面向企业和办公室", corpTitle: "企业批量订购", corpOff: "{n}% 折扣", corpSub: "企业、学校和办公室购买 {q}+ 个许可证即可享受", corpB1: "企业抬头税务发票（GST / VAT）", corpB2: "一个订单覆盖所有电脑", corpB3: "优先安装支持", corpQuote: "获取批量报价", corpHint: "或在结账时勾选“企业订单”", coToggle: "企业 / 办公室订单", coToggleSub: "{q}+ 个许可证享 {n}% 折扣", fCompany: "公司名称", fTaxId: "公司税号（GSTIN / VAT）", coDiscount: "企业折扣（{n}%）", coUnlock: "再添加 {k} 个许可证即可享 {n}% 折扣", qTitle: "申请批量报价", qSub: "告诉我们您的需求，企业团队将在 24 小时内回复。", qContact: "联系人", qProduct: "产品", qQty: "许可证数量", qMsg: "留言（选填）", qSend: "提交申请", qThanks: "已收到您的申请！", qThanksSub: "我们将在 24 小时内把报价发送至 {email}。", qEst: "{n}% 折扣后的预估总价", qMin: "最少 {q} 个许可证", rCompany: "公司",
+    secureCheckout: "安全结账", weAccept: "我们接受", tabWallet: "Apple Pay / Google Pay", payPaypalBtn: "使用 PayPal 继续", paypalNote: "您将在 PayPal 窗口中确认付款。", walletNote: "使用 Apple Pay 或 Google Pay 中保存的卡付款。", ps3ds: "正在与您的银行进行 3-D Secure 验证…", chargedIn: "将以 {c} 扣款 {a}。", securedBy: "由 Razorpay 保障 · PCI DSS · 3-D Secure",
   },
   es: {
     all: "Todos", onePc: "1 PC", multi: "Multidispositivo", total: "Seguridad total", allProducts: "Todos los productos",
@@ -372,6 +492,7 @@ const DICT = {
     adminAccess: "Acceso de administrador", enterPin: "Introduce tu PIN de administrador de 4 dígitos", wrongPin: "PIN incorrecto, inténtalo de nuevo", unlock: "Abrir panel de administración", demoPin: "PIN de demo: 1234",
     badge: "Claves de distribuidor autorizado · Envío a todo el mundo", f3t: "Factura con impuestos", f3d: "El IVA / GST local se muestra al pagar, con recibo descargable.", plusTax: "+ impuestos", tax: "Impuestos ({r}%)", currency: "Moneda", convert: "Convertir", approxNote: "Importe aproximado · tipos de cambio de ejemplo", chargedUsd: "El cargo se hace en USD; el importe local es aproximado.", fCountry: "País", aState: "Estado", aProvince: "Provincia", aPrefecture: "Prefectura", aRegion: "Región", aEmirate: "Emirato", aCounty: "Condado", pZip: "Código ZIP", pPostal: "Código postal", pPostcode: "Código postal", pCep: "CEP", optional: "opcional", eRequired: "Este campo es obligatorio", ePostal: "Formato no válido, p. ej. {ex}", eMobile: "Introduce un móvil válido, p. ej. {ex}", upiIndia: "UPI y la banca en línea solo están disponibles para direcciones en India.",
     corpTag: "Para empresas y oficinas", corpTitle: "Pedidos corporativos por volumen", corpOff: "{n}% DTO.", corpSub: "En {q}+ licencias para empresas, colegios y oficinas", corpB1: "Factura a nombre de la empresa (IVA)", corpB2: "Un solo pedido para todos tus equipos", corpB3: "Soporte de instalación prioritario", corpQuote: "Pedir presupuesto", corpHint: "O marca “Pedido de empresa” al pagar", coToggle: "Pedido de empresa / oficina", coToggleSub: "{n}% de descuento en {q}+ licencias", fCompany: "Nombre de la empresa", fTaxId: "NIF / CIF de la empresa", coDiscount: "Descuento corporativo ({n}%)", coUnlock: "Añade {k} licencias más para obtener un {n}% de descuento", qTitle: "Solicitar presupuesto por volumen", qSub: "Cuéntanos qué necesitas. Nuestro equipo corporativo responde en 24 horas.", qContact: "Persona de contacto", qProduct: "Producto", qQty: "Número de licencias", qMsg: "Mensaje (opcional)", qSend: "Enviar solicitud", qThanks: "¡Solicitud recibida!", qThanksSub: "Enviaremos un presupuesto a {email} en 24 horas.", qEst: "Total estimado con {n}% de descuento", qMin: "Mínimo {q} licencias", rCompany: "Empresa",
+    secureCheckout: "Pago seguro", weAccept: "Aceptamos", tabWallet: "Apple Pay / Google Pay", payPaypalBtn: "Continuar con PayPal", paypalNote: "Aprobarás el pago en una ventana de PayPal.", walletNote: "Paga con una tarjeta guardada en Apple Pay o Google Pay.", ps3ds: "Verificación 3-D Secure con tu banco…", chargedIn: "Se te cobrará {a} en {c}.", securedBy: "Protegido por Razorpay · PCI DSS · 3-D Secure",
   },
   fr: {
     all: "Tous", onePc: "1 PC", multi: "Multi-appareils", total: "Sécurité totale", allProducts: "Tous les produits",
@@ -406,6 +527,7 @@ const DICT = {
     adminAccess: "Accès administrateur", enterPin: "Saisissez votre PIN administrateur à 4 chiffres", wrongPin: "PIN incorrect, réessayez", unlock: "Ouvrir l'administration", demoPin: "PIN de démo : 1234",
     badge: "Clés de revendeur agréé · Livraison dans le monde entier", f3t: "Facture avec taxes", f3d: "La TVA / GST locale est affichée au paiement, avec reçu téléchargeable.", plusTax: "+ taxes", tax: "Taxes ({r} %)", currency: "Devise", convert: "Convertir", approxNote: "Montant approximatif · taux de change d'exemple", chargedUsd: "Vous êtes débité en USD ; le montant local est approximatif.", fCountry: "Pays", aState: "État", aProvince: "Province", aPrefecture: "Préfecture", aRegion: "Région", aEmirate: "Émirat", aCounty: "Comté", pZip: "Code ZIP", pPostal: "Code postal", pPostcode: "Code postal", pCep: "CEP", optional: "facultatif", eRequired: "Ce champ est obligatoire", ePostal: "Format invalide, ex. {ex}", eMobile: "Saisissez un mobile valide, ex. {ex}", upiIndia: "UPI et la banque en ligne sont disponibles uniquement pour les adresses en Inde.",
     corpTag: "Pour entreprises et bureaux", corpTitle: "Commandes groupées entreprises", corpOff: "-{n} %", corpSub: "Dès {q} licences pour entreprises, écoles et bureaux", corpB1: "Facture au nom de l'entreprise (TVA)", corpB2: "Une seule commande pour tous vos postes", corpB3: "Assistance d'installation prioritaire", corpQuote: "Demander un devis", corpHint: "Ou cochez « Commande entreprise » au paiement", coToggle: "Commande entreprise / bureau", coToggleSub: "-{n} % dès {q} licences", fCompany: "Nom de l'entreprise", fTaxId: "N° de TVA de l'entreprise", coDiscount: "Remise entreprise ({n} %)", coUnlock: "Ajoutez {k} licences pour obtenir -{n} %", qTitle: "Demander un devis groupé", qSub: "Dites-nous ce dont vous avez besoin. Notre équipe entreprises répond sous 24 h.", qContact: "Personne à contacter", qProduct: "Produit", qQty: "Nombre de licences", qMsg: "Message (facultatif)", qSend: "Envoyer la demande", qThanks: "Demande reçue !", qThanksSub: "Nous enverrons un devis à {email} sous 24 heures.", qEst: "Total estimé après -{n} %", qMin: "Minimum {q} licences", rCompany: "Entreprise",
+    secureCheckout: "Paiement sécurisé", weAccept: "Nous acceptons", tabWallet: "Apple Pay / Google Pay", payPaypalBtn: "Continuer avec PayPal", paypalNote: "Vous validerez le paiement dans une fenêtre PayPal.", walletNote: "Payez avec une carte enregistrée dans Apple Pay ou Google Pay.", ps3ds: "Vérification 3-D Secure avec votre banque…", chargedIn: "Vous serez débité de {a} en {c}.", securedBy: "Sécurisé par Razorpay · PCI DSS · 3-D Secure",
   },
   de: {
     all: "Alle", onePc: "1 PC", multi: "Mehrere Geräte", total: "Komplettschutz", allProducts: "Alle Produkte",
@@ -440,6 +562,7 @@ const DICT = {
     adminAccess: "Admin-Zugang", enterPin: "Geben Sie Ihre 4-stellige Admin-PIN ein", wrongPin: "Falsche PIN, bitte erneut versuchen", unlock: "Admin-Bereich öffnen", demoPin: "Demo-PIN: 1234",
     badge: "Schlüssel vom autorisierten Händler · Weltweite Lieferung", f3t: "Steuerrechnung", f3d: "Die lokale MwSt. / GST wird an der Kasse angezeigt, mit Beleg zum Herunterladen.", plusTax: "+ Steuer", tax: "Steuer ({r} %)", currency: "Währung", convert: "Umrechnen", approxNote: "Ungefährer Betrag · Beispiel-Wechselkurse", chargedUsd: "Abgerechnet wird in USD; der lokale Betrag ist ein Richtwert.", fCountry: "Land", aState: "Bundesstaat", aProvince: "Provinz", aPrefecture: "Präfektur", aRegion: "Region", aEmirate: "Emirat", aCounty: "Grafschaft", pZip: "ZIP-Code", pPostal: "Postleitzahl", pPostcode: "Postleitzahl", pCep: "CEP", optional: "optional", eRequired: "Pflichtfeld", ePostal: "Ungültiges Format, z. B. {ex}", eMobile: "Gültige Handynummer eingeben, z. B. {ex}", upiIndia: "UPI und Onlinebanking sind nur für Adressen in Indien verfügbar.",
     corpTag: "Für Unternehmen & Büros", corpTitle: "Mengenbestellungen für Firmen", corpOff: "{n} % RABATT", corpSub: "Ab {q} Lizenzen für Firmen, Schulen und Büros", corpB1: "Rechnung auf den Firmennamen (USt.)", corpB2: "Eine Bestellung für alle Ihre PCs", corpB3: "Bevorzugter Installations-Support", corpQuote: "Mengenangebot anfordern", corpHint: "Oder an der Kasse „Firmenbestellung“ wählen", coToggle: "Firmen- / Bürobestellung", coToggleSub: "{n} % Rabatt ab {q} Lizenzen", fCompany: "Firmenname", fTaxId: "USt-IdNr. der Firma", coDiscount: "Firmenrabatt ({n} %)", coUnlock: "Noch {k} Lizenzen für {n} % Rabatt hinzufügen", qTitle: "Mengenangebot anfordern", qSub: "Sagen Sie uns, was Sie brauchen. Unser Firmenteam antwortet innerhalb von 24 Stunden.", qContact: "Ansprechpartner", qProduct: "Produkt", qQty: "Anzahl Lizenzen", qMsg: "Nachricht (optional)", qSend: "Anfrage senden", qThanks: "Anfrage erhalten!", qThanksSub: "Wir senden innerhalb von 24 Stunden ein Angebot an {email}.", qEst: "Geschätzte Summe nach {n} % Rabatt", qMin: "Mindestens {q} Lizenzen", rCompany: "Firma",
+    secureCheckout: "Sichere Kasse", weAccept: "Wir akzeptieren", tabWallet: "Apple Pay / Google Pay", payPaypalBtn: "Weiter mit PayPal", paypalNote: "Sie bestätigen die Zahlung in einem PayPal-Fenster.", walletNote: "Mit einer in Apple Pay oder Google Pay gespeicherten Karte bezahlen.", ps3ds: "3-D-Secure-Prüfung bei Ihrer Bank…", chargedIn: "Ihnen werden {a} in {c} berechnet.", securedBy: "Gesichert durch Razorpay · PCI DSS · 3-D Secure",
   },
   ja: {
     all: "すべて", onePc: "PC 1台", multi: "複数デバイス", total: "総合セキュリティ", allProducts: "すべての製品",
@@ -474,6 +597,7 @@ const DICT = {
     adminAccess: "管理者ログイン", enterPin: "4桁の管理者 PIN を入力", wrongPin: "PIN が違います。もう一度お試しください", unlock: "管理パネルを開く", demoPin: "デモ PIN：1234",
     badge: "正規販売店のライセンスキー · 世界中にお届け", f3t: "税込領収書", f3d: "現地の VAT / GST はお会計時に表示され、領収書をダウンロードできます。", plusTax: "+ 税", tax: "税 ({r}%)", currency: "通貨", convert: "換算", approxNote: "概算金額 · サンプル為替レート", chargedUsd: "お支払いは米ドルで請求されます。現地通貨の金額は目安です。", fCountry: "国・地域", aState: "州", aProvince: "省", aPrefecture: "都道府県", aRegion: "地域", aEmirate: "首長国", aCounty: "カウンティ", pZip: "ZIP コード", pPostal: "郵便番号", pPostcode: "郵便番号", pCep: "CEP", optional: "任意", eRequired: "必須項目です", ePostal: "形式が正しくありません（例：{ex}）", eMobile: "有効な携帯番号を入力してください（例：{ex}）", upiIndia: "UPI とネットバンキングはインドの住所のみご利用いただけます。",
     corpTag: "法人・オフィス向け", corpTitle: "法人向け一括購入", corpOff: "{n}% OFF", corpSub: "企業・学校・オフィスで {q} ライセンス以上のご購入", corpB1: "会社名義の税込請求書", corpB2: "1 回の注文で全 PC をカバー", corpB3: "優先セットアップサポート", corpQuote: "一括見積もりを依頼", corpHint: "またはお会計時に「法人注文」を選択", coToggle: "法人・オフィスでの注文", coToggleSub: "{q} ライセンス以上で {n}% OFF", fCompany: "会社名", fTaxId: "会社の税番号", coDiscount: "法人割引（{n}%）", coUnlock: "あと {k} ライセンスで {n}% OFF", qTitle: "一括見積もりの依頼", qSub: "ご要望をお知らせください。法人担当が 24 時間以内にご連絡します。", qContact: "ご担当者名", qProduct: "製品", qQty: "ライセンス数", qMsg: "メッセージ（任意）", qSend: "依頼を送信", qThanks: "ご依頼を受け付けました！", qThanksSub: "24 時間以内に {email} へお見積もりをお送りします。", qEst: "{n}% 割引後の概算合計", qMin: "最低 {q} ライセンス", rCompany: "会社名",
+    secureCheckout: "安全なお支払い", weAccept: "ご利用可能", tabWallet: "Apple Pay / Google Pay", payPaypalBtn: "PayPal で続行", paypalNote: "PayPal のウィンドウでお支払いを承認します。", walletNote: "Apple Pay または Google Pay に登録したカードで支払います。", ps3ds: "カード会社で 3-D セキュア認証中…", chargedIn: "{c} で {a} が請求されます。", securedBy: "Razorpay による保護 · PCI DSS · 3-D セキュア",
   },
   ru: {
     all: "Все", onePc: "1 ПК", multi: "Несколько устройств", total: "Комплексная защита", allProducts: "Все товары",
@@ -508,6 +632,7 @@ const DICT = {
     adminAccess: "Вход для администратора", enterPin: "Введите 4-значный PIN администратора", wrongPin: "Неверный PIN, попробуйте ещё раз", unlock: "Открыть админ-панель", demoPin: "Демо-PIN: 1234",
     badge: "Ключи от авторизованного реселлера · Доставка по всему миру", f3t: "Счёт с налогом", f3d: "Местный НДС / GST показывается при оформлении, чек можно скачать.", plusTax: "+ налог", tax: "Налог ({r}%)", currency: "Валюта", convert: "Конвертировать", approxNote: "Примерная сумма · примерные курсы", chargedUsd: "Оплата списывается в USD; сумма в местной валюте примерная.", fCountry: "Страна", aState: "Штат", aProvince: "Провинция", aPrefecture: "Префектура", aRegion: "Регион", aEmirate: "Эмират", aCounty: "Графство", pZip: "ZIP-код", pPostal: "Почтовый индекс", pPostcode: "Почтовый индекс", pCep: "CEP", optional: "необязательно", eRequired: "Обязательное поле", ePostal: "Неверный формат, напр. {ex}", eMobile: "Введите корректный номер, напр. {ex}", upiIndia: "UPI и интернет-банк доступны только для адресов в Индии.",
     corpTag: "Для компаний и офисов", corpTitle: "Корпоративные оптовые заказы", corpOff: "−{n}%", corpSub: "От {q} лицензий для компаний, школ и офисов", corpB1: "Счёт на компанию (с НДС)", corpB2: "Один заказ на все компьютеры", corpB3: "Приоритетная помощь с установкой", corpQuote: "Запросить оптовую цену", corpHint: "Или отметьте «Заказ для компании» при оформлении", coToggle: "Заказ для компании / офиса", coToggleSub: "Скидка {n}% от {q} лицензий", fCompany: "Название компании", fTaxId: "ИНН / VAT компании", coDiscount: "Корпоративная скидка ({n}%)", coUnlock: "Добавьте ещё {k} лицензий для скидки {n}%", qTitle: "Запрос оптового предложения", qSub: "Расскажите, что вам нужно. Корпоративный отдел ответит в течение 24 часов.", qContact: "Контактное лицо", qProduct: "Товар", qQty: "Количество лицензий", qMsg: "Сообщение (необязательно)", qSend: "Отправить запрос", qThanks: "Запрос получен!", qThanksSub: "Мы отправим предложение на {email} в течение 24 часов.", qEst: "Примерная сумма со скидкой {n}%", qMin: "Минимум {q} лицензий", rCompany: "Компания",
+    secureCheckout: "Безопасная оплата", weAccept: "Мы принимаем", tabWallet: "Apple Pay / Google Pay", payPaypalBtn: "Продолжить с PayPal", paypalNote: "Вы подтвердите оплату в окне PayPal.", walletNote: "Оплатите картой, сохранённой в Apple Pay или Google Pay.", ps3ds: "Проверка 3-D Secure в вашем банке…", chargedIn: "С вас будет списано {a} в {c}.", securedBy: "Защищено Razorpay · PCI DSS · 3-D Secure",
   },
   pt: {
     all: "Todos", onePc: "1 PC", multi: "Multidispositivo", total: "Segurança total", allProducts: "Todos os produtos",
@@ -542,6 +667,7 @@ const DICT = {
     adminAccess: "Acesso admin", enterPin: "Digite seu PIN de admin de 4 dígitos", wrongPin: "PIN incorreto, tente novamente", unlock: "Abrir painel admin", demoPin: "PIN de demo: 1234",
     badge: "Chaves de revendedor autorizado · Entrega mundial", f3t: "Nota fiscal", f3d: "O imposto local (IVA / GST) aparece no checkout, com recibo para baixar.", plusTax: "+ impostos", tax: "Impostos ({r}%)", currency: "Moeda", convert: "Converter", approxNote: "Valor aproximado · câmbio de exemplo", chargedUsd: "A cobrança é em USD; o valor local é aproximado.", fCountry: "País", aState: "Estado", aProvince: "Província", aPrefecture: "Prefeitura", aRegion: "Região", aEmirate: "Emirado", aCounty: "Condado", pZip: "Código ZIP", pPostal: "Código postal", pPostcode: "Código postal", pCep: "CEP", optional: "opcional", eRequired: "Campo obrigatório", ePostal: "Formato inválido, ex.: {ex}", eMobile: "Digite um celular válido, ex.: {ex}", upiIndia: "UPI e internet banking estão disponíveis apenas para endereços na Índia.",
     corpTag: "Para empresas e escritórios", corpTitle: "Pedidos corporativos em volume", corpOff: "{n}% OFF", corpSub: "Em {q}+ licenças para empresas, escolas e escritórios", corpB1: "Nota fiscal em nome da empresa", corpB2: "Um só pedido para todos os seus PCs", corpB3: "Suporte de instalação prioritário", corpQuote: "Pedir orçamento", corpHint: "Ou marque “Pedido de empresa” no checkout", coToggle: "Pedido de empresa / escritório", coToggleSub: "{n}% de desconto em {q}+ licenças", fCompany: "Nome da empresa", fTaxId: "CNPJ / ID fiscal da empresa", coDiscount: "Desconto corporativo ({n}%)", coUnlock: "Adicione mais {k} licenças para ganhar {n}% de desconto", qTitle: "Solicitar orçamento em volume", qSub: "Conte o que você precisa. Nossa equipe corporativa responde em até 24 horas.", qContact: "Pessoa de contato", qProduct: "Produto", qQty: "Número de licenças", qMsg: "Mensagem (opcional)", qSend: "Enviar solicitação", qThanks: "Solicitação recebida!", qThanksSub: "Enviaremos um orçamento para {email} em até 24 horas.", qEst: "Total estimado com {n}% de desconto", qMin: "Mínimo de {q} licenças", rCompany: "Empresa",
+    secureCheckout: "Pagamento seguro", weAccept: "Aceitamos", tabWallet: "Apple Pay / Google Pay", payPaypalBtn: "Continuar com PayPal", paypalNote: "Você aprovará o pagamento em uma janela do PayPal.", walletNote: "Pague com um cartão salvo no Apple Pay ou Google Pay.", ps3ds: "Verificação 3-D Secure com seu banco…", chargedIn: "Você será cobrado {a} em {c}.", securedBy: "Protegido pela Razorpay · PCI DSS · 3-D Secure",
   },
   id: {
     all: "Semua", onePc: "1 PC", multi: "Multi-Perangkat", total: "Total Security", allProducts: "Semua Produk",
@@ -576,6 +702,7 @@ const DICT = {
     adminAccess: "Akses admin", enterPin: "Masukkan PIN admin 4 digit", wrongPin: "PIN salah, coba lagi", unlock: "Buka Panel Admin", demoPin: "PIN demo: 1234",
     badge: "Kunci dari reseller resmi · Pengiriman ke seluruh dunia", f3t: "Faktur pajak", f3d: "PPN / GST lokal ditampilkan saat checkout, dengan kuitansi yang bisa diunduh.", plusTax: "+ pajak", tax: "Pajak ({r}%)", currency: "Mata uang", convert: "Konversi", approxNote: "Perkiraan jumlah · kurs contoh", chargedUsd: "Tagihan dalam USD; jumlah lokal hanya perkiraan.", fCountry: "Negara", aState: "Negara bagian", aProvince: "Provinsi", aPrefecture: "Prefektur", aRegion: "Wilayah", aEmirate: "Emirat", aCounty: "County", pZip: "Kode ZIP", pPostal: "Kode pos", pPostcode: "Kode pos", pCep: "CEP", optional: "opsional", eRequired: "Kolom ini wajib diisi", ePostal: "Format tidak valid, mis. {ex}", eMobile: "Masukkan nomor HP yang valid, mis. {ex}", upiIndia: "UPI dan Net Banking hanya tersedia untuk alamat di India.",
     corpTag: "Untuk perusahaan & kantor", corpTitle: "Pesanan massal korporat", corpOff: "HEMAT {n}%", corpSub: "Untuk {q}+ lisensi bagi perusahaan, sekolah, dan kantor", corpB1: "Faktur pajak atas nama perusahaan", corpB2: "Satu pesanan untuk semua PC Anda", corpB3: "Dukungan instalasi prioritas", corpQuote: "Minta penawaran massal", corpHint: "Atau centang “Pesanan perusahaan” saat checkout", coToggle: "Pesanan perusahaan / kantor", coToggleSub: "Diskon {n}% untuk {q}+ lisensi", fCompany: "Nama perusahaan", fTaxId: "NPWP / ID pajak perusahaan", coDiscount: "Diskon korporat ({n}%)", coUnlock: "Tambah {k} lisensi lagi untuk diskon {n}%", qTitle: "Minta penawaran massal", qSub: "Beri tahu kebutuhan Anda. Tim korporat kami membalas dalam 24 jam.", qContact: "Nama kontak", qProduct: "Produk", qQty: "Jumlah lisensi", qMsg: "Pesan (opsional)", qSend: "Kirim permintaan", qThanks: "Permintaan diterima!", qThanksSub: "Kami akan mengirim penawaran ke {email} dalam 24 jam.", qEst: "Perkiraan total setelah diskon {n}%", qMin: "Minimal {q} lisensi", rCompany: "Perusahaan",
+    secureCheckout: "Checkout aman", weAccept: "Kami menerima", tabWallet: "Apple Pay / Google Pay", payPaypalBtn: "Lanjut dengan PayPal", paypalNote: "Anda akan menyetujui pembayaran di jendela PayPal.", walletNote: "Bayar dengan kartu yang tersimpan di Apple Pay atau Google Pay.", ps3ds: "Verifikasi 3-D Secure dengan bank Anda…", chargedIn: "Anda akan ditagih {a} dalam {c}.", securedBy: "Diamankan oleh Razorpay · PCI DSS · 3-D Secure",
   },
 };
 
@@ -597,7 +724,7 @@ function makeT(lang) {
   return { t, dev, val, cat, lang, dir: meta.rtl ? "rtl" : "ltr", locale: meta.locale };
 }
 const LangCtx = createContext(null);
-const useT = () => useContext(LangCtx) || { ...makeT("en"), setLang: () => {}, usd: (n) => String(n), conv: (n) => String(n), cur: "USD", setCur: () => {}, rates: { USD: 1 }, taxes: {}, corp: { ...DEFAULT_CORP } };
+const useT = () => useContext(LangCtx) || { ...makeT("en"), setLang: () => {}, usd: (n) => String(n), conv: (n) => String(n), cur: "USD", setCur: () => {}, rates: { USD: 1 }, taxes: {}, corp: { ...DEFAULT_CORP }, pay: { chargeCurrencies: ["USD", "EUR", "GBP", "AED"] } };
 /* Puts React nodes into a translated sentence: fill("Sent to {email}", { email: <b>..</b> }) */
 const fill = (str, map) => str.split(/(\{\w+\})/).map((part, i) => {
   const m = /^\{(\w+)\}$/.exec(part);
@@ -908,19 +1035,21 @@ function FakeQR({ seed }) {
 const numMap = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Number(v) || 0]));
 
 export default function App() {
-  const [products, setProducts] = useState(() => load(LS_PRODUCTS, SEED));
-  const [orders, setOrders] = useState(() => load(LS_ORDERS, []));
+  const [products, setProducts] = useState(() => (LIVE ? [] : load(LS_PRODUCTS, SEED)));
+  const [orders, setOrders] = useState(() => (LIVE ? [] : load(LS_ORDERS, [])));
+  const [liveState, setLiveState] = useState(LIVE ? "loading" : "off"); // off | loading | ready | error
   const [ratesRaw, setRatesRaw] = useState(() => ({ ...DEFAULT_RATES, ...load(LS_RATES, {}) }));
   const [taxRaw, setTaxRaw] = useState(() => ({ ...DEFAULT_TAX, ...load(LS_TAX, {}) }));
   const [filter, setFilter] = useState("All");
   const [query, setQuery] = useState("");
   const [buying, setBuying] = useState(null);
   const [route, setRoute] = useState(getRoute);
-  const [authed, setAuthedRaw] = useState(() => { try { return sessionStorage.getItem("sv_admin") === "1"; } catch { return false; } });
-  const setAuthed = (v) => { setAuthedRaw(v); try { v ? sessionStorage.setItem("sv_admin", "1") : sessionStorage.removeItem("sv_admin"); } catch {} };
+  const [authed, setAuthedRaw] = useState(() => { if (LIVE) return false; try { return sessionStorage.getItem("sv_admin") === "1"; } catch { return false; } });
+  const setAuthed = (v) => { setAuthedRaw(v); if (LIVE) return; try { v ? sessionStorage.setItem("sv_admin", "1") : sessionStorage.removeItem("sv_admin"); } catch {} };
   const [quoteOpen, setQuoteOpen] = useState(false);
-  const [quotes, setQuotes] = useState(() => load(LS_QUOTES, []));
-  const [corpRaw, setCorpRaw] = useState(() => ({ ...DEFAULT_CORP, ...load(LS_CORP, {}) }));
+  const [quotes, setQuotes] = useState(() => (LIVE ? [] : load(LS_QUOTES, [])));
+  const [corpRaw, setCorpRaw] = useState(() => ({ ...DEFAULT_CORP, ...(LIVE ? {} : load(LS_CORP, {})) }));
+  const [payRaw, setPayRaw] = useState(() => ({ ...DEFAULT_PAY, ...(LIVE ? {} : load(LS_PAY, {})) }));
   const [toasts, setToasts] = useState([]);
   const [lang, setLangRaw] = useState(detectLang);
   const [cur, setCurRaw] = useState(() => { const c = load(LS_CUR, null); return c && DEFAULT_RATES[c] !== undefined ? c : LANG_CUR[detectLang()] || "USD"; });
@@ -932,7 +1061,7 @@ export default function App() {
   const T = useMemo(() => makeT(lang), [lang]);
   const { t } = T;
   const ctx = {
-    ...T, setLang, cur, setCur, rates, taxes, corp,
+    ...T, setLang, cur, setCur, rates, taxes, corp, pay: payRaw,
     usd: (n) => fmtMoney(n, "USD", T.locale),
     conv: (n, code = cur) => fmtMoney((Number(n) || 0) * (rates[code] || 0), code, T.locale),
   };
@@ -953,12 +1082,64 @@ export default function App() {
 
   // PRODUCTION: replace these effects with Supabase reads/writes, e.g.
   //   const { data } = await supabase.from("products").select("*").order("created_at");
-  useEffect(() => save(LS_PRODUCTS, products), [products]);
-  useEffect(() => save(LS_ORDERS, orders), [orders]);
-  useEffect(() => save(LS_RATES, ratesRaw), [ratesRaw]);
-  useEffect(() => save(LS_TAX, taxRaw), [taxRaw]);
-  useEffect(() => save(LS_QUOTES, quotes), [quotes]);
-  useEffect(() => save(LS_CORP, corpRaw), [corpRaw]);
+  /* DEMO: keep everything in this browser */
+  useEffect(() => { if (!LIVE) save(LS_PRODUCTS, products); }, [products]);
+  useEffect(() => { if (!LIVE) save(LS_ORDERS, orders); }, [orders]);
+  useEffect(() => { if (!LIVE) save(LS_RATES, ratesRaw); }, [ratesRaw]);
+  useEffect(() => { if (!LIVE) save(LS_TAX, taxRaw); }, [taxRaw]);
+  useEffect(() => { if (!LIVE) save(LS_QUOTES, quotes); }, [quotes]);
+  useEffect(() => { if (!LIVE) save(LS_CORP, corpRaw); }, [corpRaw]);
+  useEffect(() => { if (!LIVE) save(LS_PAY, payRaw); }, [payRaw]);
+
+  /* LIVE: Supabase is the source of truth */
+  const syncErr = (e) => toast("Could not save: " + (e.message || e));
+  const prodSync = useRemoteSync({ enabled: authed, table: "products", items: products, toRow: (p) => ({ id: p.id, data: p }), onError: syncErr });
+  const orderSync = useRemoteSync({ enabled: authed, table: "orders", items: orders, toRow: (o) => ({ status: o.status, data: o }), mode: "update", onError: syncErr });
+  const quoteSync = useRemoteSync({ enabled: authed, table: "quotes", items: quotes, toRow: (q) => ({ id: q.id, status: q.status, data: q }), onError: syncErr });
+  const settingsLoaded = useRef(!LIVE);
+  useEffect(() => {
+    if (!LIVE) return;
+    (async () => {
+      try {
+        const [ps, st] = await Promise.all([db.products(), db.settings()]);
+        prodSync.mark(ps); setProducts(ps);
+        if (st) {
+          if (st.rates) setRatesRaw({ ...DEFAULT_RATES, ...st.rates });
+          if (st.taxes) setTaxRaw({ ...DEFAULT_TAX, ...st.taxes });
+          if (st.corp) setCorpRaw({ ...DEFAULT_CORP, ...st.corp });
+          if (st.pay) setPayRaw({ ...DEFAULT_PAY, ...st.pay });
+        }
+        settingsLoaded.current = true;
+        setLiveState("ready");
+      } catch (e) { console.error(e); setLiveState("error"); }
+    })();
+    supabase.auth.getSession().then(async ({ data }) => {
+      const u = data.session && data.session.user;
+      if (u && (await db.isAdmin(u.id))) setAuthedRaw(true);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => { if (!session) setAuthedRaw(false); });
+    return () => sub.subscription.unsubscribe();
+  }, []);
+  const loadAdminData = async () => {
+    try {
+      const [os, qs] = await Promise.all([db.orders(), db.quotes()]);
+      orderSync.mark(os); setOrders(os); quoteSync.mark(qs); setQuotes(qs);
+    } catch (e) { toast("Could not load orders: " + (e.message || e)); }
+  };
+  useEffect(() => { if (LIVE && authed) loadAdminData(); }, [authed]);
+  useEffect(() => {
+    if (!LIVE || !authed || !settingsLoaded.current) return;
+    const h = setTimeout(() => { db.saveSettings({ rates: ratesRaw, taxes: taxRaw, corp: corpRaw, pay: payRaw }).catch(syncErr); }, 700);
+    return () => clearTimeout(h);
+  }, [ratesRaw, taxRaw, corpRaw, payRaw, authed]);
+  const liveLogin = async (email, password) => {
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) return error.message;
+    if (!(await db.isAdmin(data.user.id))) { await supabase.auth.signOut(); return "This account is not an admin. Add it to the admins table (see README)."; }
+    setAuthedRaw(true);
+    return "";
+  };
+  const submitQuote = async (q) => { if (LIVE) await db.addQuote(q); else setQuotes((x) => [q, ...x]); };
   useEffect(() => {
     const f = () => setRoute(getRoute());
     window.addEventListener("hashchange", f); window.addEventListener("popstate", f);
@@ -1011,9 +1192,10 @@ export default function App() {
         <AdminApp products={products} setProducts={setProducts} orders={orders} setOrders={setOrders} toast={toast}
           ratesRaw={ratesRaw} setRatesRaw={setRatesRaw} taxRaw={taxRaw} setTaxRaw={setTaxRaw} rates={rates}
           quotes={quotes} setQuotes={setQuotes} corpRaw={corpRaw} setCorpRaw={setCorpRaw}
-          onClose={goStorefront} onLogout={() => { setAuthed(false); toast("Admin locked"); }} />
+          payRaw={payRaw} setPayRaw={setPayRaw} onRefresh={LIVE ? loadAdminData : null}
+          onClose={goStorefront} onLogout={async () => { if (LIVE) await supabase.auth.signOut(); setAuthed(false); toast("Admin locked"); }} />
       ) : (
-        <AdminLogin onOk={() => setAuthed(true)} onBack={goStorefront} />
+        <AdminLogin onOk={() => setAuthed(true)} onLiveLogin={LIVE ? liveLogin : null} onBack={goStorefront} />
       )}
       <Toasts items={toasts} />
     </LangCtx.Provider>
@@ -1148,7 +1330,13 @@ export default function App() {
           </div>
         </div>
 
-        {visible.length === 0 ? (
+        {liveState === "loading" ? (
+          <div className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            {[0, 1, 2].map((i) => <div key={i} className="h-[520px] animate-pulse rounded-2xl border border-slate-200 bg-white" />)}
+          </div>
+        ) : liveState === "error" ? (
+          <div className="mt-10 rounded-3xl border border-rose-200 bg-rose-50 p-10 text-center text-sm font-medium text-rose-700">Could not load products. Please refresh the page.</div>
+        ) : visible.length === 0 ? (
           <div className="mt-10 rounded-3xl border border-dashed border-slate-300 bg-white p-12 text-center">
             <Search className="mx-auto h-8 w-8 text-slate-300" />
             <p className="mt-3 font-semibold text-slate-700">{t("noMatch")}</p>
@@ -1171,12 +1359,12 @@ export default function App() {
             </div>
           ))}
         </div>
-        <div className="border-t border-slate-100 px-4 py-5 text-center text-xs text-slate-400">© {new Date().getFullYear()} ShieldVault Store · {t("foot")} · {t("approxNote")}</div>
+        <div className="border-t border-slate-100 px-4 py-5 text-center text-xs text-slate-400">© {new Date().getFullYear()} ShieldVault Store · {LIVE ? t("securedBy") : t("foot")} · {t("approxNote")}</div>
       </footer>
 
       {/* ------------------------- MODALS ------------------------- */}
       {buying && <Checkout product={buying} onClose={() => setBuying(null)} onPlaced={placeOrder} toast={toast} />}
-      {quoteOpen && <QuoteModal products={products} onClose={() => setQuoteOpen(false)} onSubmit={(q) => setQuotes((x) => [q, ...x])} />}
+      {quoteOpen && <QuoteModal products={products} onClose={() => setQuoteOpen(false)} onSubmit={submitQuote} />}
       <Toasts items={toasts} />
     </div>
     </LangCtx.Provider>
@@ -1426,13 +1614,16 @@ function Checkout({ product, onClose, onPlaced, toast }) {
 
       {step === 1 && (
         <PaymentGateway product={product} qty={qty} amt={amt} cust={cust} onBack={() => setStep(0)}
-          onPaid={(method, methodDetail) => {
+          corporate={isCorp ? { company: company.trim(), taxId: taxId.trim() } : null}
+          onPaid={(method, methodDetail, liveOrder, chargeCur) => {
+            if (liveOrder) { onPlaced(liveOrder); setOrder(liveOrder); setStep(2); toast(t("tOrder")); return; }
+            const rate = rates[chargeCur] || 1, ch = chargeCur === "USD" ? amt : toCharge(amt, rate);
             const o = {
               id: newOrderId(), createdAt: new Date().toISOString(),
               customer: { ...cust, name: cust.name.trim(), email: cust.email.trim(), street: cust.street.trim(), city: cust.city.trim(), region: cust.region.trim(), postal: cust.postal.trim(), mobile: normPhone(cust.mobile), dial: C.dial },
               productId: product.id, productName: product.name, brand: product.brand, validity: product.validity, devices: product.devices,
-              unitPrice: product.price, qty, ...amt, taxRate, discountRate: eligible ? corp.discount : 0,
-              corporate: isCorp ? { company: company.trim(), taxId: taxId.trim() } : null, currency: "USD", displayCurrency: cur, displayRate: rates[cur] || 1,
+              unitPrice: chargeCur === "USD" ? product.price : r2(product.price * rate), qty, ...ch, taxRate, discountRate: eligible ? corp.discount : 0,
+              corporate: isCorp ? { company: company.trim(), taxId: taxId.trim() } : null, currency: chargeCur, usdTotal: amt.total, displayCurrency: cur, displayRate: (rates[cur] || 1) / rate,
               method, methodDetail, status: "Paid", paymentId: "pay_demo_" + uid(),
             };
             onPlaced(o); setOrder(o); setStep(2); toast(t("tOrder"));
@@ -1444,67 +1635,106 @@ function Checkout({ product, onClose, onPlaced, toast }) {
   );
 }
 
-/* -------------------------- PAYMENT GATEWAY ------------------------- */
-function PaymentGateway({ product, qty, amt, cust, onBack, onPaid }) {
-  const { t, usd, conv, cur, rates, locale } = useT();
+/* -------------------------- PAYMENT GATEWAY (international) -------------------------
+ * India  → INR · UPI, RuPay / cards, net banking
+ * Others → customer's currency if enabled (USD / EUR / GBP / AED / CNY), else USD
+ *          · international cards with 3-D Secure, PayPal, Apple Pay / Google Pay
+ * LIVE   → Razorpay Checkout opens with the server-created order (see /api).
+ * DEMO   → simulated flow; nothing is charged and no card data is stored.
+ * ------------------------------------------------------------------------------------ */
+function PaymentGateway({ product, qty, amt, cust, corporate, onBack, onPaid }) {
+  const { t, usd, conv, cur, rates, locale, pay } = useT();
   const india = cust.country === "IN";
-  const [tab, setTab] = useState(india ? "upi" : "card");
+  const chargeCur = chargeCurrencyFor(cust.country, cur, pay.chargeCurrencies);
+  const ch = chargeCur === "USD" ? amt : toCharge(amt, rates[chargeCur] || 1);
+  const money = (n) => fmtMoney(n, chargeCur, locale);
+  const methods = india
+    ? [["upi", t("upi"), Smartphone], ["card", t("card"), CreditCard], ["netbanking", t("netbanking"), Building2]]
+    : [["card", t("card"), CreditCard], ["paypal", "PayPal", Wallet], ["wallet", t("tabWallet"), Smartphone]];
+  const [tab, setTab] = useState(methods[0][0]);
   const [upiApp, setUpiApp] = useState("Google Pay");
   const [upiId, setUpiId] = useState("");
   const [card, setCard] = useState({ number: "", exp: "", cvv: "", name: cust.name });
   const [bank, setBank] = useState("");
   const [proc, setProc] = useState(0);
   const [error, setError] = useState("");
-  const inrAmount = fmtMoney(amt.total * (rates.INR || 0), "INR", locale);
+  const [liveState, setLiveState] = useState("idle"); // idle | creating | open | verifying
 
   const cardDigits = card.number.replace(/\s/g, "");
-  const cardBrand = /^4/.test(cardDigits) ? "VISA" : /^5[1-5]|^2[2-7]/.test(cardDigits) ? "Mastercard" : /^6/.test(cardDigits) ? "RuPay" : /^3[47]/.test(cardDigits) ? "Amex" : "";
+  const cardBrand = /^4/.test(cardDigits) ? "VISA" : /^5[1-5]|^2[2-7]/.test(cardDigits) ? "Mastercard" : /^3[47]/.test(cardDigits) ? "AMEX" : /^6/.test(cardDigits) ? (india ? "RuPay" : "Discover") : /^35/.test(cardDigits) ? "JCB" : "";
+  const isAmex = cardBrand === "AMEX";
   const expOk = (() => { const m = card.exp.match(/^(\d{2})\/(\d{2})$/); if (!m) return false; const mm = +m[1], yy = 2000 + +m[2]; const now = new Date(); return mm >= 1 && mm <= 12 && (yy > now.getFullYear() || (yy === now.getFullYear() && mm >= now.getMonth() + 1)); })();
+  const luhn = (d) => { let s = 0; for (let i = 0; i < d.length; i++) { let n = +d[d.length - 1 - i]; if (i % 2) { n *= 2; if (n > 9) n -= 9; } s += n; } return d.length >= 13 && s % 10 === 0; };
 
   const check = () => {
     if (tab === "upi" && upiId && !/^[\w.\-]{2,}@[a-zA-Z]{2,}$/.test(upiId)) return t("errUpi");
     if (tab === "card") {
-      if (cardDigits.length < 15) return t("errCard");
+      if (!luhn(cardDigits)) return t("errCard");
       if (!expOk) return t("errExp");
-      if (!/^\d{3,4}$/.test(card.cvv)) return t("errCvv");
+      if (!(isAmex ? /^\d{4}$/ : /^\d{3}$/).test(card.cvv)) return t("errCvv");
       if (card.name.trim().length < 3) return t("errCardName");
     }
     if (tab === "netbanking" && !bank) return t("errBank");
     return "";
   };
 
-  const pay = () => {
+  /* LIVE: server creates the order, Razorpay Checkout collects the payment */
+  const payLive = async () => {
+    setError(""); setLiveState("creating");
+    try {
+      const o = await api("/api/create-order", {
+        productId: product.id, qty, corporate, displayCurrency: cur,
+        customer: { ...cust, mobile: normPhone(cust.mobile) },
+      });
+      const Razorpay = await loadRazorpay();
+      setLiveState("open");
+      const rz = new Razorpay({
+        key: o.keyId, order_id: o.razorpayOrderId, amount: o.amount, currency: o.currency,
+        name: "ShieldVault Store", description: `${product.name} × ${qty}`,
+        prefill: { name: cust.name, email: cust.email, contact: COUNTRIES[cust.country].dial + normPhone(cust.mobile) },
+        notes: { order_id: o.orderId }, theme: { color: "#4f46e5" },
+        handler: async (resp) => {
+          setLiveState("verifying");
+          try { const v = await api("/api/verify-payment", resp); onPaid(null, null, v.order); }
+          catch (e) { setError(e.message); setLiveState("idle"); }
+        },
+        modal: { ondismiss: () => setLiveState((s) => (s === "open" ? "idle" : s)) },
+      });
+      rz.on("payment.failed", (r) => { setError((r && r.error && r.error.description) || "Payment failed"); setLiveState("idle"); });
+      rz.open();
+    } catch (e) { setError(e.message); setLiveState("idle"); }
+  };
+
+  /* DEMO: simulated authorisation */
+  const payDemo = () => {
     const e = check(); setError(e); if (e) return;
-    // PRODUCTION: replace this simulation with the Razorpay Checkout SDK:
-    //   const { order_id } = await fetch("/api/create-order", { method: "POST", body: JSON.stringify({ amount: amt.total, currency: "USD" }) }).then(r => r.json());
-    //   new window.Razorpay({ key: "rzp_live_XXXX", amount: Math.round(amt.total * 100), currency: "USD", order_id,
-    //     prefill: { name: cust.name, email: cust.email, contact: COUNTRIES[cust.country].dial + normPhone(cust.mobile) },
-    //     handler: async (r) => { await fetch("/api/verify", { method: "POST", body: JSON.stringify(r) }); onPaid(...); } }).open();
     setProc(1);
     setTimeout(() => setProc(2), 900);
     setTimeout(() => setProc(3), 1900);
     setTimeout(() => {
-      const detail = tab === "upi" ? `${upiApp}${upiId ? " · " + upiId : ""}` : tab === "card" ? `${cardBrand || "Card"} •••• ${cardDigits.slice(-4)}` : bank;
-      onPaid(tab === "upi" ? "UPI" : tab === "card" ? "Credit/Debit Card" : "Net Banking", detail);
+      const detail = tab === "upi" ? `${upiApp}${upiId ? " · " + upiId : ""}` : tab === "card" ? `${cardBrand || "Card"} •••• ${cardDigits.slice(-4)}` : tab === "netbanking" ? bank : tab === "paypal" ? "PayPal" : "Apple Pay / Google Pay";
+      const method = { upi: "UPI", card: "Credit/Debit Card", netbanking: "Net Banking", paypal: "PayPal", wallet: "Wallet" }[tab];
+      onPaid(method, detail, null, chargeCur);
     }, 2800);
   };
 
-  const fmtCard = (v) => v.replace(/\D/g, "").slice(0, 16).replace(/(\d{4})(?=\d)/g, "$1 ");
+  const fmtCard = (v) => { const d = v.replace(/\D/g, "").slice(0, 19); return /^3[47]/.test(d) ? d.slice(0, 15).replace(/^(\d{4})(\d{0,6})(\d{0,5}).*/, (m, a, b, c) => [a, b, c].filter(Boolean).join(" ")) : d.replace(/(\d{4})(?=\d)/g, "$1 "); };
   const fmtExp = (v) => { const d = v.replace(/\D/g, "").slice(0, 4); return d.length > 2 ? d.slice(0, 2) + "/" + d.slice(2) : d; };
 
-  if (proc) {
-    const stages = [t("ps1"), t("ps2"), t("ps3")];
+  if (proc || liveState === "verifying") {
+    const stages = [t("ps1"), tab === "card" && !india ? t("ps3ds") : t("ps2"), t("ps3")];
+    const at = liveState === "verifying" ? 3 : proc;
     return (
       <div className="flex flex-col items-center px-6 py-14 text-center">
         <div className="relative grid h-24 w-24 place-items-center">
           <div className="absolute inset-0 animate-ping rounded-full bg-indigo-200/60" />
           <div className="relative grid h-20 w-20 place-items-center rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-xl shadow-indigo-500/40"><Loader2 className="h-9 w-9 animate-spin" /></div>
         </div>
-        <div className="mt-6 font-display text-xl font-bold text-slate-900">{t("processing", { a: usd(amt.total) })}</div>
+        <div className="mt-6 font-display text-xl font-bold text-slate-900">{t("processing", { a: money(ch.total) })}</div>
         <div className="mt-4 w-full max-w-xs space-y-2 text-start">
           {stages.map((s, i) => (
-            <div key={s} className={cx("flex items-center gap-2 text-sm transition", i + 1 < proc ? "text-emerald-600" : i + 1 === proc ? "font-semibold text-slate-900" : "text-slate-300")}>
-              {i + 1 < proc ? <CheckCircle2 className="h-4 w-4" /> : i + 1 === proc ? <Loader2 className="h-4 w-4 animate-spin" /> : <span className="h-4 w-4 rounded-full border-2 border-slate-200" />}{s}
+            <div key={s} className={cx("flex items-center gap-2 text-sm transition", i + 1 < at ? "text-emerald-600" : i + 1 === at ? "font-semibold text-slate-900" : "text-slate-300")}>
+              {i + 1 < at ? <CheckCircle2 className="h-4 w-4" /> : i + 1 === at ? <Loader2 className="h-4 w-4 animate-spin" /> : <span className="h-4 w-4 rounded-full border-2 border-slate-200" />}{s}
             </div>
           ))}
         </div>
@@ -1513,106 +1743,146 @@ function PaymentGateway({ product, qty, amt, cust, onBack, onPaid }) {
     );
   }
 
-  const tabs = [india && ["upi", t("upi"), Smartphone], ["card", t("card"), CreditCard], india && ["netbanking", t("netbanking"), Building2]].filter(Boolean);
   return (
     <div>
+      {/* Header: amount in the charge currency */}
       <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-violet-950 px-5 py-5 text-white sm:px-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <button onClick={onBack} className="flex items-center gap-1 text-sm text-indigo-200 transition hover:text-white"><ArrowLeft className="h-4 w-4 rtl:rotate-180" />{t("back")}</button>
-          <span className="flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-100"><Lock className="h-3 w-3" />ShieldVault Pay · {t("demoMode")}</span>
+          <span className="flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-100">
+            <Lock className="h-3 w-3" />{t("secureCheckout")}{!LIVE && <> · {t("demoMode")}</>}
+          </span>
         </div>
         <div className="mt-4 flex items-end justify-between gap-4">
           <div className="min-w-0">
-            <div className="text-xs text-indigo-200">{t("paying")}</div>
+            <div className="flex items-center gap-1.5 text-xs text-indigo-200"><Flag c={COUNTRY_FLAG[cust.country]} className="h-3 w-[18px]" />{t("paying")}</div>
             <div className="truncate text-sm font-medium">{product.name} × {qty}</div>
             <div className="truncate text-xs text-indigo-300"><bdi>{cust.email}</bdi> · <bdi>{COUNTRIES[cust.country].dial} {normPhone(cust.mobile)}</bdi></div>
           </div>
           <div className="shrink-0 text-end">
             <div className="text-xs text-indigo-200">{t("totalIncl")}</div>
-            <div className="font-display text-3xl font-extrabold tracking-tight"><bdi>{usd(amt.total)}</bdi></div>
-            {cur !== "USD" && <div className="text-xs font-semibold text-indigo-200"><bdi>≈ {conv(amt.total)}</bdi></div>}
+            <div className="font-display text-3xl font-extrabold tracking-tight"><bdi>{money(ch.total)}</bdi></div>
+            {chargeCur !== "USD" && <div className="text-xs font-semibold text-indigo-200"><bdi>= {usd(amt.total)}</bdi></div>}
+            {cur !== chargeCur && cur !== "USD" && <div className="text-xs text-indigo-300"><bdi>≈ {conv(amt.total)}</bdi></div>}
           </div>
         </div>
+        <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-white/5 px-3 py-2 text-[11px] text-indigo-100 ring-1 ring-white/10">
+          <Globe className="h-3.5 w-3.5 shrink-0" />{t("chargedIn", { a: money(ch.total), c: chargeCur })}
+        </div>
       </div>
 
-      <div className="grid gap-0 sm:grid-cols-[170px_1fr]">
-        <div className="flex gap-1 overflow-x-auto border-b border-slate-100 bg-slate-50 p-2 sm:flex-col sm:border-b-0 sm:border-e">
-          {tabs.map(([k, l, I]) => (
-            <button key={k} onClick={() => { setTab(k); setError(""); }} className={cx("flex flex-1 items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2.5 text-sm font-semibold transition sm:flex-none", tab === k ? "bg-white text-indigo-700 shadow-sm ring-1 ring-slate-200" : "text-slate-500 hover:text-slate-800")}>
-              <I className="h-4 w-4" />{l}
-            </button>
-          ))}
-          {!india && <p className="hidden px-2 pt-2 text-[11px] leading-snug text-slate-400 sm:block">{t("upiIndia")}</p>}
-        </div>
-
+      {LIVE ? (
+        /* LIVE: Razorpay shows the methods itself */
         <div className="p-5 sm:p-6">
-          {tab === "upi" && (
-            <div className="sv-fade">
-              <div className="text-sm font-semibold text-slate-900">{t("payUpi")}</div>
-              <div className="mt-3 grid grid-cols-3 gap-2">
-                {[["Google Pay", "GPay", "from-sky-500 to-emerald-500"], ["PhonePe", "PhonePe", "from-violet-600 to-purple-700"], ["Paytm", "Paytm", "from-sky-400 to-blue-600"]].map(([k, l, g]) => (
-                  <button key={k} onClick={() => setUpiApp(k)} className={cx("flex flex-col items-center gap-1.5 rounded-xl border p-3 text-xs font-semibold transition", upiApp === k ? "border-indigo-400 bg-indigo-50/60 text-indigo-700 ring-4 ring-indigo-100" : "border-slate-200 text-slate-600 hover:border-slate-300")}>
-                    <span className={cx("grid h-9 w-9 place-items-center rounded-full bg-gradient-to-br text-[13px] font-black text-white", g)}>{l[0]}</span>{l}
-                  </button>
-                ))}
+          <div className="text-xs font-semibold text-slate-500">{t("weAccept")}</div>
+          <MethodBadges india={india} className="mt-2" />
+          {!india && <p className="mt-3 text-xs text-slate-500">{t("upiIndia")}</p>}
+          {error && <div className="mt-4 flex items-center gap-2 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700"><AlertCircle className="h-4 w-4 shrink-0" />{error}</div>}
+          <button onClick={payLive} disabled={liveState !== "idle"} className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 py-3.5 text-[15px] font-bold text-white shadow-lg shadow-indigo-500/30 transition hover:brightness-110 active:scale-[.99] disabled:opacity-70">
+            {liveState === "idle" ? <Lock className="h-4 w-4" /> : <Loader2 className="h-4 w-4 animate-spin" />}{t("payNow", { a: money(ch.total) })}
+          </button>
+          <div className="mt-3 flex items-center justify-center gap-1.5 text-[11px] text-slate-400"><ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />{t("securedBy")}</div>
+        </div>
+      ) : (
+        <div className="grid gap-0 sm:grid-cols-[180px_1fr]">
+          <div className="flex gap-1 overflow-x-auto border-b border-slate-100 bg-slate-50 p-2 sm:flex-col sm:border-b-0 sm:border-e">
+            {methods.map(([k, l, I]) => (
+              <button key={k} onClick={() => { setTab(k); setError(""); }} className={cx("flex flex-1 items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2.5 text-sm font-semibold transition sm:flex-none", tab === k ? "bg-white text-indigo-700 shadow-sm ring-1 ring-slate-200" : "text-slate-500 hover:text-slate-800")}>
+                <I className="h-4 w-4 shrink-0" />{l}
+              </button>
+            ))}
+            {!india && <p className="hidden px-2 pt-2 text-[11px] leading-snug text-slate-400 sm:block">{t("upiIndia")}</p>}
+          </div>
+
+          <div className="min-w-0 p-5 sm:p-6">
+            {tab === "upi" && (
+              <div className="sv-fade">
+                <div className="text-sm font-semibold text-slate-900">{t("payUpi")}</div>
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  {[["Google Pay", "GPay", "from-sky-500 to-emerald-500"], ["PhonePe", "PhonePe", "from-violet-600 to-purple-700"], ["Paytm", "Paytm", "from-sky-400 to-blue-600"]].map(([k, l, g]) => (
+                    <button key={k} onClick={() => setUpiApp(k)} className={cx("flex flex-col items-center gap-1.5 rounded-xl border p-3 text-xs font-semibold transition", upiApp === k ? "border-indigo-400 bg-indigo-50/60 text-indigo-700 ring-4 ring-indigo-100" : "border-slate-200 text-slate-600 hover:border-slate-300")}>
+                      <span className={cx("grid h-9 w-9 place-items-center rounded-full bg-gradient-to-br text-[13px] font-black text-white", g)}>{l[0]}</span>{l}
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-4 flex flex-col items-center gap-4 rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-4 sm:flex-row">
+                  <div className="relative"><FakeQR seed={ch.total + product.id} /><span className="absolute inset-0 m-auto grid h-9 w-9 place-items-center rounded-lg bg-white shadow"><Shield className="h-5 w-5 text-indigo-600" /></span></div>
+                  <div className="text-center sm:text-start">
+                    <div className="flex items-center justify-center gap-1.5 text-sm font-semibold text-slate-900 sm:justify-start"><QrCode className="h-4 w-4" />{t("scanWith", { app: upiApp })}</div>
+                    <div className="mt-1 text-xs text-slate-500">{t("scanDesc", { a: money(ch.total) })}</div>
+                    <div className="mt-2 text-[11px] text-amber-600">{t("sampleQr")}</div>
+                  </div>
+                </div>
+                <div className="my-4 flex items-center gap-3 text-xs text-slate-400"><span className="h-px flex-1 bg-slate-200" />{t("orUpi")}<span className="h-px flex-1 bg-slate-200" /></div>
+                <input dir="ltr" className={inputCls(false)} value={upiId} onChange={(e) => setUpiId(e.target.value.trim())} placeholder="yourname@okaxis" />
               </div>
-              <div className="mt-4 flex flex-col items-center gap-4 rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-4 sm:flex-row">
-                <div className="relative"><FakeQR seed={amt.total + product.id} /><span className="absolute inset-0 m-auto grid h-9 w-9 place-items-center rounded-lg bg-white shadow"><Shield className="h-5 w-5 text-indigo-600" /></span></div>
-                <div className="text-center sm:text-start">
-                  <div className="flex items-center justify-center gap-1.5 text-sm font-semibold text-slate-900 sm:justify-start"><QrCode className="h-4 w-4" />{t("scanWith", { app: upiApp })}</div>
-                  <div className="mt-1 text-xs text-slate-500">{t("scanDesc", { a: inrAmount })}</div>
-                  <div className="mt-2 text-[11px] text-amber-600">{t("sampleQr")}</div>
+            )}
+
+            {tab === "card" && (
+              <div className="sv-fade space-y-3">
+                <MethodBadges india={india} />
+                <div dir="ltr" className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-600 p-4 text-white shadow-lg shadow-indigo-500/30">
+                  <div className="absolute -right-8 -top-8 h-28 w-28 rounded-full bg-white/10" />
+                  <div className="flex justify-between text-xs font-semibold"><span>{t("debitCredit")}</span><span>{cardBrand}</span></div>
+                  <div className="mt-5 font-mono text-lg tracking-widest">{card.number || "•••• •••• •••• ••••"}</div>
+                  <div className="mt-3 flex justify-between text-xs uppercase"><span className="truncate">{card.name || t("nameOnCard")}</span><span>{card.exp || "MM/YY"}</span></div>
+                </div>
+                <input dir="ltr" inputMode="numeric" className={inputCls(false)} value={card.number} onChange={(e) => setCard({ ...card, number: fmtCard(e.target.value) })} placeholder={t("cardNo")} autoComplete="off" />
+                <div className="grid grid-cols-2 gap-3">
+                  <input dir="ltr" inputMode="numeric" className={inputCls(false)} value={card.exp} onChange={(e) => setCard({ ...card, exp: fmtExp(e.target.value) })} placeholder="MM/YY" autoComplete="off" />
+                  <input dir="ltr" inputMode="numeric" type="password" className={inputCls(false)} value={card.cvv} onChange={(e) => setCard({ ...card, cvv: e.target.value.replace(/\D/g, "").slice(0, 4) })} placeholder={isAmex ? "CID (4)" : "CVV / CVC"} autoComplete="off" />
+                </div>
+                <input className={inputCls(false)} value={card.name} onChange={(e) => setCard({ ...card, name: e.target.value })} placeholder={t("nameOnCard")} autoComplete="off" />
+                {!india && <p className="flex items-center gap-1.5 text-[11px] text-slate-500"><ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />{t("ps3ds").replace("…", "")}</p>}
+                <p className="text-[11px] text-slate-400">{t("cardHint")}</p>
+              </div>
+            )}
+
+            {tab === "netbanking" && (
+              <div className="sv-fade">
+                <div className="text-sm font-semibold text-slate-900">{t("popBanks")}</div>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  {BANKS.slice(0, 6).map((b) => (
+                    <button key={b} onClick={() => setBank(b)} className={cx("flex items-center gap-2 rounded-xl border px-3 py-2.5 text-start text-xs font-semibold transition", bank === b ? "border-indigo-400 bg-indigo-50/60 text-indigo-700 ring-4 ring-indigo-100" : "border-slate-200 text-slate-600 hover:border-slate-300")}>
+                      <Building2 className="h-4 w-4 shrink-0" /><span className="truncate">{b}</span>
+                    </button>
+                  ))}
+                </div>
+                <select className={cx(inputCls(false), "mt-3")} value={bank} onChange={(e) => setBank(e.target.value)}>
+                  <option value="">{t("allBanks")}</option>{BANKS.map((b) => <option key={b}>{b}</option>)}
+                </select>
+              </div>
+            )}
+
+            {tab === "paypal" && (
+              <div className="sv-fade space-y-3">
+                <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-indigo-100 text-indigo-600"><Wallet className="h-5 w-5" /></span>
+                  <div><div className="text-sm font-semibold text-slate-900">PayPal</div><p className="text-xs text-slate-500">{t("paypalNote")}</p></div>
                 </div>
               </div>
-              <div className="my-4 flex items-center gap-3 text-xs text-slate-400"><span className="h-px flex-1 bg-slate-200" />{t("orUpi")}<span className="h-px flex-1 bg-slate-200" /></div>
-              <input dir="ltr" className={inputCls(false)} value={upiId} onChange={(e) => setUpiId(e.target.value.trim())} placeholder="yourname@okaxis" />
-            </div>
-          )}
+            )}
 
-          {tab === "card" && (
-            <div className="sv-fade space-y-3">
-              <div dir="ltr" className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-600 p-4 text-white shadow-lg shadow-indigo-500/30">
-                <div className="absolute -right-8 -top-8 h-28 w-28 rounded-full bg-white/10" />
-                <div className="flex justify-between text-xs font-semibold"><span>{t("debitCredit")}</span><span>{cardBrand}</span></div>
-                <div className="mt-5 font-mono text-lg tracking-widest">{card.number || "•••• •••• •••• ••••"}</div>
-                <div className="mt-3 flex justify-between text-xs uppercase"><span className="truncate">{card.name || t("nameOnCard")}</span><span>{card.exp || "MM/YY"}</span></div>
+            {tab === "wallet" && (
+              <div className="sv-fade space-y-3">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="flex h-12 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 text-sm font-semibold text-slate-700"><Smartphone className="h-4 w-4" />Apple Pay</div>
+                  <div className="flex h-12 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 text-sm font-semibold text-slate-700"><Smartphone className="h-4 w-4" />Google Pay</div>
+                </div>
+                <p className="text-xs text-slate-500">{t("walletNote")}</p>
               </div>
-              <input dir="ltr" inputMode="numeric" className={inputCls(false)} value={card.number} onChange={(e) => setCard({ ...card, number: fmtCard(e.target.value) })} placeholder={t("cardNo")} autoComplete="off" />
-              <div className="grid grid-cols-2 gap-3">
-                <input dir="ltr" inputMode="numeric" className={inputCls(false)} value={card.exp} onChange={(e) => setCard({ ...card, exp: fmtExp(e.target.value) })} placeholder="MM/YY" autoComplete="off" />
-                <input dir="ltr" inputMode="numeric" type="password" className={inputCls(false)} value={card.cvv} onChange={(e) => setCard({ ...card, cvv: e.target.value.replace(/\D/g, "").slice(0, 4) })} placeholder="CVV" autoComplete="off" />
-              </div>
-              <input className={inputCls(false)} value={card.name} onChange={(e) => setCard({ ...card, name: e.target.value })} placeholder={t("nameOnCard")} autoComplete="off" />
-              <p className="text-[11px] text-slate-400">{t("cardHint")}</p>
-              {!india && <p className="text-[11px] text-slate-400 sm:hidden">{t("upiIndia")}</p>}
-            </div>
-          )}
+            )}
 
-          {tab === "netbanking" && (
-            <div className="sv-fade">
-              <div className="text-sm font-semibold text-slate-900">{t("popBanks")}</div>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                {BANKS.slice(0, 6).map((b) => (
-                  <button key={b} onClick={() => setBank(b)} className={cx("flex items-center gap-2 rounded-xl border px-3 py-2.5 text-start text-xs font-semibold transition", bank === b ? "border-indigo-400 bg-indigo-50/60 text-indigo-700 ring-4 ring-indigo-100" : "border-slate-200 text-slate-600 hover:border-slate-300")}>
-                    <Building2 className="h-4 w-4 shrink-0" /><span className="truncate">{b}</span>
-                  </button>
-                ))}
-              </div>
-              <select className={cx(inputCls(false), "mt-3")} value={bank} onChange={(e) => setBank(e.target.value)}>
-                <option value="">{t("allBanks")}</option>{BANKS.map((b) => <option key={b}>{b}</option>)}
-              </select>
-            </div>
-          )}
+            {error && <div className="mt-4 flex items-center gap-2 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700"><AlertCircle className="h-4 w-4 shrink-0" />{error}</div>}
 
-          {error && <div className="mt-4 flex items-center gap-2 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700"><AlertCircle className="h-4 w-4 shrink-0" />{error}</div>}
-
-          <button onClick={pay} className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 py-3.5 text-[15px] font-bold text-white shadow-lg shadow-indigo-500/30 transition hover:brightness-110 active:scale-[.99]">
-            <Lock className="h-4 w-4" />{t("payNow", { a: usd(amt.total) })}
-          </button>
-          <p className="mt-2 text-center text-[11px] text-slate-400">{t("chargedUsd")}</p>
-          <div className="mt-1 flex items-center justify-center gap-1.5 text-[11px] text-slate-400"><ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />{t("simulated")}</div>
+            <button onClick={payDemo} className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 py-3.5 text-[15px] font-bold text-white shadow-lg shadow-indigo-500/30 transition hover:brightness-110 active:scale-[.99]">
+              <Lock className="h-4 w-4" />{tab === "paypal" ? t("payPaypalBtn") : t("payNow", { a: money(ch.total) })}
+            </button>
+            <div className="mt-2 flex items-center justify-center gap-1.5 text-[11px] text-slate-400"><ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />{t("securedBy")}</div>
+            <div className="mt-1 text-center text-[11px] text-slate-400">{t("simulated")}</div>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -1639,10 +1909,11 @@ ${o.displayCurrency && o.displayCurrency !== code ? `<p class="muted">Approx. ${
 }
 
 function Confirmation({ order: o, onClose, toast }) {
-  const { t, dev, val, locale, usd } = useT();
+  const { t, dev, val, locale } = useT();
   const c = o.customer;
-  const methodLabel = { UPI: t("upi"), "Credit/Debit Card": t("card"), "Net Banking": t("netbanking") }[o.method] || o.method;
-  const local = o.displayCurrency && o.displayCurrency !== "USD" ? fmtMoney(o.total * o.displayRate, o.displayCurrency, locale) : null;
+  const methodLabel = { UPI: t("upi"), "Credit/Debit Card": t("card"), "Net Banking": t("netbanking"), Wallet: t("tabWallet") }[o.method] || o.method;
+  const money = (n) => fmtMoney(n, o.currency || "USD", locale);
+  const local = o.displayCurrency && o.displayCurrency !== (o.currency || "USD") ? fmtMoney(o.total * o.displayRate, o.displayCurrency, locale) : null;
   const download = async () => {
     const r = await offerFile(`ShieldVault-Receipt-${o.id}.html`, receiptHTML(o), "text/html");
     if (r === "copied") toast(t("tReceipt"));
@@ -1684,10 +1955,10 @@ function Confirmation({ order: o, onClose, toast }) {
           <div key={k} className="flex gap-4 px-4 py-2.5"><span className="w-24 shrink-0 text-slate-400">{k}</span><span className="min-w-0 break-words font-medium text-slate-800">{v}</span></div>
         ))}
         <div className="space-y-1 bg-slate-50/70 px-4 py-3">
-          <div className="flex justify-between text-slate-500"><span>{t("subtotal")}</span><bdi>{usd(o.subtotal)}</bdi></div>
-          {o.discount > 0 && <div className="flex justify-between font-semibold text-emerald-600"><span>{t("coDiscount", { n: o.discountRate })}</span><bdi>−{usd(o.discount)}</bdi></div>}
-          <div className="flex justify-between text-slate-500"><span>{t("tax", { r: o.taxRate })}</span><bdi>{usd(o.tax)}</bdi></div>
-          <div className="flex justify-between text-base font-bold text-slate-900"><span>{t("totalPaid")}</span><bdi>{usd(o.total)}</bdi></div>
+          <div className="flex justify-between text-slate-500"><span>{t("subtotal")}</span><bdi>{money(o.subtotal)}</bdi></div>
+          {o.discount > 0 && <div className="flex justify-between font-semibold text-emerald-600"><span>{t("coDiscount", { n: o.discountRate })}</span><bdi>−{money(o.discount)}</bdi></div>}
+          <div className="flex justify-between text-slate-500"><span>{t("tax", { r: o.taxRate })}</span><bdi>{money(o.tax)}</bdi></div>
+          <div className="flex justify-between text-base font-bold text-slate-900"><span>{t("totalPaid")}</span><bdi>{money(o.total)}</bdi></div>
           {local && <div className="flex justify-between text-xs font-semibold text-indigo-600"><span>{t("approxNote")}</span><bdi className="flex items-center gap-1.5"><Flag c={CUR_FLAG[o.displayCurrency]} className="h-3 w-[18px]" />≈ {local}</bdi></div>}
         </div>
       </div>
@@ -1704,7 +1975,7 @@ function Confirmation({ order: o, onClose, toast }) {
 const EMPTY_FORM = { name: "", brand: "", image: "", mrp: "", price: "", validity: "1 Year", devices: "1", category: "Total Security", description: "", features: "" };
 const orderCur = (o) => o.currency || "INR"; // orders before the USD switch were in INR
 
-function AdminApp({ products, setProducts, orders, setOrders, onClose, onLogout, toast, ratesRaw, setRatesRaw, taxRaw, setTaxRaw, rates, quotes, setQuotes, corpRaw, setCorpRaw }) {
+function AdminApp({ products, setProducts, orders, setOrders, onClose, onLogout, toast, ratesRaw, setRatesRaw, taxRaw, setTaxRaw, rates, quotes, setQuotes, corpRaw, setCorpRaw, payRaw, setPayRaw, onRefresh }) {
   const [tab, setTab] = useState("add");
   const [form, setForm] = useState(EMPTY_FORM);
   const [editId, setEditId] = useState(null);
@@ -1712,7 +1983,7 @@ function AdminApp({ products, setProducts, orders, setOrders, onClose, onLogout,
   const [confirmDel, setConfirmDel] = useState(null);
   const [oq, setOq] = useState("");
   const [delQ, setDelQ] = useState(null);
-  const toUSD = (o) => (orderCur(o) === "USD" ? o.total : o.total / (rates[orderCur(o)] || 1));
+  const toUSD = (o) => (o.status === "Pending" ? 0 : o.usdTotal ?? (orderCur(o) === "USD" ? o.total : o.total / (rates[orderCur(o)] || 1)));
   const revenue = orders.reduce((s, o) => s + toUSD(o), 0);
 
   const setF = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
@@ -1777,6 +2048,7 @@ function AdminApp({ products, setProducts, orders, setOrders, onClose, onLogout,
             <div className="flex items-center gap-1.5 truncate font-mono text-[11px] text-slate-400"><Lock className="h-3 w-3 shrink-0" />{adminAddress()}</div>
           </div>
           <div className="ml-auto flex items-center gap-1.5">
+            {onRefresh && <button onClick={() => { onRefresh(); toast("Refreshed"); }} className="flex h-9 items-center gap-1.5 rounded-xl px-3 text-sm font-medium text-slate-300 transition hover:bg-white/10 hover:text-white"><RefreshCw className="h-4 w-4" /><span className="hidden sm:inline">Refresh</span></button>}
             <button onClick={onClose} className="flex h-9 items-center gap-1.5 rounded-xl px-3 text-sm font-medium text-slate-300 transition hover:bg-white/10 hover:text-white"><ArrowLeft className="h-4 w-4" /><span className="hidden sm:inline">View store</span></button>
             <button onClick={onLogout} className="flex h-9 items-center gap-1.5 rounded-xl bg-white/10 px-3 text-sm font-semibold text-white transition hover:bg-white/20"><LogOut className="h-4 w-4" /><span className="hidden sm:inline">Lock</span></button>
           </div>
@@ -1943,8 +2215,8 @@ function AdminApp({ products, setProducts, orders, setOrders, onClose, onLogout,
                       </td>
                       <td className="px-3 py-3">
                         <select value={o.status} onChange={(e) => { const v = e.target.value; setOrders((os) => os.map((x) => (x.id === o.id ? { ...x, status: v } : x))); }}
-                          className={cx("rounded-full border-0 px-2.5 py-1 text-xs font-semibold outline-none ring-1", o.status === "Paid" ? "bg-indigo-50 text-indigo-700 ring-indigo-100" : o.status === "License Sent" ? "bg-emerald-50 text-emerald-700 ring-emerald-100" : "bg-rose-50 text-rose-600 ring-rose-100")}>
-                          {["Paid", "License Sent", "Refunded"].map((s) => <option key={s}>{s}</option>)}
+                          className={cx("rounded-full border-0 px-2.5 py-1 text-xs font-semibold outline-none ring-1", o.status === "Pending" ? "bg-amber-50 text-amber-700 ring-amber-200" : o.status === "Paid" ? "bg-indigo-50 text-indigo-700 ring-indigo-100" : o.status === "License Sent" ? "bg-emerald-50 text-emerald-700 ring-emerald-100" : "bg-rose-50 text-rose-600 ring-rose-100")}>
+                          {["Pending", "Paid", "License Sent", "Refunded"].map((s) => <option key={s}>{s}</option>)}
                         </select>
                       </td>
                     </tr>
@@ -2012,7 +2284,7 @@ function AdminApp({ products, setProducts, orders, setOrders, onClose, onLogout,
           <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 sm:flex-row sm:items-center">
             <AlertCircle className="h-5 w-5 shrink-0" />
             <span className="flex-1">These are sample values. Product prices are stored in USD; exchange rates only change the approximate local price shown to shoppers. Tax is added by the customer's billing country. Changes save instantly.</span>
-            <button onClick={() => { setRatesRaw({ ...DEFAULT_RATES }); setTaxRaw({ ...DEFAULT_TAX }); setCorpRaw({ ...DEFAULT_CORP }); toast("Rates reset to sample values"); }} className="shrink-0 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100">Reset to samples</button>
+            <button onClick={() => { setRatesRaw({ ...DEFAULT_RATES }); setTaxRaw({ ...DEFAULT_TAX }); setCorpRaw({ ...DEFAULT_CORP }); setPayRaw({ ...DEFAULT_PAY }); toast("Rates reset to sample values"); }} className="shrink-0 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100">Reset to samples</button>
           </div>
           <section className="mb-6 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4">
             <div className="flex items-center gap-2 font-semibold text-slate-900"><Building2 className="h-4 w-4 text-indigo-500" />Corporate bulk offer</div>
@@ -2020,6 +2292,22 @@ function AdminApp({ products, setProducts, orders, setOrders, onClose, onLogout,
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
               <Field label="Discount (%)"><input type="number" min="0" max="90" step="0.5" className={inputCls(false)} value={corpRaw.discount} onChange={(e) => setCorpRaw((c) => ({ ...c, discount: e.target.value }))} /></Field>
               <Field label="Minimum licenses"><input type="number" min="1" step="1" className={inputCls(false)} value={corpRaw.minQty} onChange={(e) => setCorpRaw((c) => ({ ...c, minQty: e.target.value }))} /></Field>
+            </div>
+          </section>
+          <section className="mb-6 rounded-2xl border border-slate-200 p-4">
+            <div className="flex items-center gap-2 font-semibold text-slate-900"><Globe className="h-4 w-4 text-indigo-500" />International payments</div>
+            <p className="mt-1 text-xs text-slate-500">India always pays in INR (UPI, RuPay, net banking). Other countries pay in the shopper's selected currency when it is ticked here, otherwise in USD. Each currency must also be enabled in your Razorpay dashboard.</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {CHARGEABLE.map((c) => {
+                const on = c === "USD" || (payRaw.chargeCurrencies || []).includes(c);
+                return (
+                  <label key={c} className={cx("flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-sm font-semibold transition", on ? "border-indigo-300 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-600 hover:border-slate-300", c === "USD" && "cursor-not-allowed opacity-80")}>
+                    <input type="checkbox" className="h-4 w-4 accent-indigo-600" checked={on} disabled={c === "USD"}
+                      onChange={(e) => setPayRaw((p) => { const set = new Set(p.chargeCurrencies || ["USD"]); e.target.checked ? set.add(c) : set.delete(c); set.add("USD"); return { ...p, chargeCurrencies: [...set] }; })} />
+                    <Flag c={CUR_FLAG[c]} className="h-3.5 w-5" />{c}
+                  </label>
+                );
+              })}
             </div>
           </section>
           <div className="grid gap-6 lg:grid-cols-2">
@@ -2114,6 +2402,8 @@ function QuoteModal({ products, onClose, onSubmit }) {
   const [f, setF] = useState(() => ({ company: "", contact: "", email: "", country: LANG_COUNTRY[lang] || "US", phone: "", productId: first ? first.id : "", qty: String(Math.max(corp.minQty, 10)), message: "" }));
   const [touched, setTouched] = useState({});
   const [done, setDone] = useState(null);
+  const [sending, setSending] = useState(false);
+  const [sendErr, setSendErr] = useState("");
   const C = COUNTRIES[f.country] || COUNTRIES.US;
   const product = products.find((p) => p.id === f.productId) || first;
   const qty = Math.max(0, Math.round(+f.qty || 0));
@@ -2136,8 +2426,9 @@ function QuoteModal({ products, onClose, onSubmit }) {
       country: f.country, dial: C.dial, phone: normPhone(f.phone), productId: product ? product.id : "", productName: product ? product.name : "",
       qty, discountRate: corp.discount, estUsd: est, message: f.message.trim(), status: "New",
     };
-    // PRODUCTION: await supabase.from("quotes").insert(q) and email your sales team.
-    onSubmit(q); setDone(q);
+    // LIVE: saved to the Supabase "quotes" table (see App → submitQuote).
+    setSending(true); setSendErr("");
+    Promise.resolve(onSubmit(q)).then(() => setDone(q)).catch((err) => setSendErr(err.message || String(err))).finally(() => setSending(false));
   };
   return (
     <Modal open onClose={onClose}>
@@ -2184,7 +2475,8 @@ function QuoteModal({ products, onClose, onSubmit }) {
               <span className="font-bold"><bdi className="tabular-nums">{usd(est)}</bdi>{cur !== "USD" && <span className="ms-2 text-xs font-semibold text-emerald-700"><bdi>≈ {conv(est)}</bdi></span>}</span>
             </div>
           )}
-          <button type="submit" className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 py-3.5 text-[15px] font-semibold text-white shadow-lg shadow-indigo-500/30 transition hover:brightness-110 active:scale-[.99] sm:col-span-2"><Mail className="h-4 w-4" />{t("qSend")}</button>
+          {sendErr && <div className="flex items-center gap-2 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700 sm:col-span-2"><AlertCircle className="h-4 w-4 shrink-0" />{sendErr}</div>}
+          <button type="submit" disabled={sending} className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 py-3.5 text-[15px] font-semibold text-white shadow-lg shadow-indigo-500/30 transition hover:brightness-110 active:scale-[.99] disabled:opacity-70 sm:col-span-2">{sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}{t("qSend")}</button>
         </form>
       )}
     </Modal>
@@ -2192,12 +2484,21 @@ function QuoteModal({ products, onClose, onSubmit }) {
 }
 
 /* ----------------------- Admin login page (separate screen) ----------------------- */
-function AdminLogin({ onOk, onBack }) {
+function AdminLogin({ onOk, onLiveLogin, onBack }) {
   const [pin, setPin] = useState("");
   const [bad, setBad] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
   const ref = useRef(null);
   useEffect(() => { ref.current && ref.current.focus(); }, []);
-  const submit = (e) => { e.preventDefault(); if (pin === ADMIN_PIN) onOk(); else { setBad(true); setPin(""); } };
+  const submit = async (e) => {
+    e.preventDefault();
+    if (onLiveLogin) { setBusy(true); setMsg(""); const err = await onLiveLogin(email.trim(), password); setBusy(false); if (err) { setMsg(err); setPassword(""); } return; }
+    if (pin === ADMIN_PIN) onOk(); else { setBad(true); setPin(""); }
+  };
+  const field = "mt-2 block w-full rounded-xl border border-white/15 bg-white/5 px-3.5 py-3 text-[15px] text-white outline-none transition placeholder:text-slate-500 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/30";
   return (
     <div dir="ltr" lang="en" className="relative grid min-h-screen place-items-center overflow-hidden bg-slate-950 px-4 py-10 text-white">
       <div className="pointer-events-none absolute -top-40 left-1/2 h-[480px] w-[720px] max-w-[150vw] -translate-x-1/2 rounded-full bg-indigo-600/30 blur-3xl" />
@@ -2206,12 +2507,21 @@ function AdminLogin({ onOk, onBack }) {
         <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 shadow-lg shadow-indigo-500/40"><Lock className="h-6 w-6" /></div>
         <div className="mt-4 font-display text-xl font-bold">ShieldVault <span className="text-indigo-300">Admin</span></div>
         <div className="mt-0.5 font-mono text-xs text-slate-400">{adminAddress()}</div>
+        {onLiveLogin ? (
+          <div className="mt-5 text-start">
+            <label className="block text-xs font-medium text-slate-300">Email<input ref={ref} type="email" autoComplete="username" className={field} value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+            <label className="mt-3 block text-xs font-medium text-slate-300">Password<input type="password" autoComplete="current-password" className={field} value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+            {msg && <p className="mt-3 rounded-lg bg-rose-500/15 px-3 py-2 text-sm text-rose-300">{msg}</p>}
+            <button type="submit" disabled={busy || !email || !password} className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-500 disabled:opacity-40">{busy && <Loader2 className="h-4 w-4 animate-spin" />}Sign in</button>
+          </div>
+        ) : (<>
         <p className="mt-5 text-sm text-slate-300">Enter your 4-digit admin PIN</p>
         <input ref={ref} value={pin} onChange={(e) => { setPin(e.target.value.replace(/\D/g, "").slice(0, 4)); setBad(false); }} inputMode="numeric" type="password" aria-label="Admin PIN"
           className={cx("mx-auto mt-3 block w-44 rounded-2xl border bg-white/5 py-3 text-center font-mono text-2xl tracking-[0.6em] text-white outline-none transition focus:ring-4", bad ? "sv-shake border-rose-400 ring-rose-500/30" : "border-white/15 focus:border-indigo-400 focus:ring-indigo-500/30")} placeholder="••••" />
         {bad && <p className="mt-2 text-sm text-rose-400">Incorrect PIN, try again</p>}
         <button type="submit" disabled={pin.length < 4} className="mt-5 w-full rounded-xl bg-indigo-600 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-500 disabled:opacity-40">Unlock Admin</button>
         <p className="mt-3 text-xs text-slate-500">Demo PIN: 1234</p>
+        </>)}
         <button type="button" onClick={onBack} className="mt-4 inline-flex items-center gap-1.5 text-xs text-slate-400 transition hover:text-white"><ArrowLeft className="h-3.5 w-3.5" />Back to store</button>
       </form>
     </div>

@@ -1,1 +1,57 @@
-# shieldvault-store
+# ShieldVault Store
+
+An international e-commerce storefront for genuine antivirus licenses, built with React, Tailwind CSS and lucide-react icons.
+
+> Demo project: payments are simulated and no money is charged. Prices, exchange rates and tax rates are sample values that you set in the Admin Panel.
+
+## Features
+
+- **Storefront:** six sample antivirus products (Quick Heal, Kaspersky, Bitdefender, Norton, McAfee, ESET), filter tabs, live search and stock badges.
+- **12 languages, each with its country flag:** English, हिन्दी, मराठी, العربية (right-to-left), 中文, Español, Français, Deutsch, 日本語, Русский, Português, Bahasa Indonesia.
+- **USD pricing with a currency converter:** an approximate price beside every product in EUR, GBP, INR, AED, CNY, JPY, RUB, BRL or IDR.
+- **Country-aware checkout:** states, provinces or prefectures, postal-code format, phone dialling code and tax rate change with the billing country (US, IN, AE, CN, ES, FR, DE, JP, RU, BR, ID, GB).
+- **Payment screen:** UPI and Net Banking for India, card everywhere. All of it is simulated.
+- **Order confirmation:** a downloadable receipt.
+- **Admin Panel** (demo PIN `1234`):
+  - add, edit and delete products, with image URL or upload;
+  - mark products in stock or out of stock;
+  - view orders and export them to CSV;
+  - edit exchange rates and the tax rate for each country.
+- **Responsive:** phone, tablet and desktop.
+- **Storage:** all data is kept in the browser's `localStorage`.
+
+## Run locally
+
+```bash
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # production build in dist/
+```
+
+## Single-file version
+
+`standalone/index.html` is a self-contained build with React, icons and CSS inlined. Open it directly in a browser or host it anywhere.
+
+## Project structure
+
+```
+src/ShieldVaultStore.jsx   the whole app (one React component file)
+src/main.jsx               entry point
+src/index.css              Tailwind directives + small animations
+standalone/index.html      prebuilt single-file version
+```
+
+## Going to production
+
+Search for `PRODUCTION:` in `src/ShieldVaultStore.jsx`. Those comments mark where to plug in:
+
+- **Supabase:** tables for products, orders, FX rates and tax rates, protected by Row Level Security. Replaces `localStorage`.
+- **Razorpay Checkout:**
+  - your server creates the order;
+  - the browser opens `new Razorpay({...})`;
+  - the server verifies the signature;
+  - international (USD) payments must be enabled on the Razorpay account.
+- **Admin login:** replace the hard-coded PIN with Supabase Auth.
+- **Exchange rates:** load live FX rates from your server.
+
+Brand names belong to their respective owners.
